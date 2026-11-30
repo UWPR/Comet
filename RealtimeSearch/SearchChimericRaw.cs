@@ -56,6 +56,7 @@ namespace RealTimeSearch
          public double MaxExpect2 = -1.0;     // --max-expect2: E-value cutoff of the secondary stage; < 0 = --max-expect
          public bool SecondaryAlways = false; // --secondary-always: search the isolation window even when the first stage reported nothing
          public double Ms1Window = 0.0;       // --ms1-window X: write the preceding MS1 scan's peaks within isolation center +/- X m/z to <rawname>.ms1win.txt
+         public int DumpScan = 0;             // --dump-scan N: search only MS/MS scan N and write its peaks to <rawname>.scanN.peaks.txt
          public bool Plain = false;           // --plain: the plain search at the instrument's charge instead of the chimeric loop
          public double FragmentBinTol = -1.0;     // < 0 = the harness default (0.02)
          public double FragmentBinOffset = -1.0;  // < 0 = the harness default (0.0)
@@ -112,6 +113,8 @@ namespace RealTimeSearch
          Console.WriteLine("    --iso-halfwidth X     two-stage: secondary window half-width in m/z [half the RAW file's isolation width]");
          Console.WriteLine("    --max-expect2 X       two-stage: E-value cutoff of the secondary stage [--max-expect]");
          Console.WriteLine("    --secondary-always    two-stage: search the isolation window even when the first stage reported nothing");
+         Console.WriteLine("    --dump-scan N         search only MS/MS scan N and write its centroids (m/z, intensity) to <rawname>.scanN.peaks.txt;");
+         Console.WriteLine("                          with RTS_CHIMERIC_DEBUG=2 the console then shows that one call's removed bins");
          Console.WriteLine("    --ms1-window X        also write <rawname>.ms1win.txt: per MS/MS scan, the isolation center and width, the");
          Console.WriteLine("                          preceding MS1 scan and its centroids within center +/- X m/z (for checking results; 0 = off)");
          Console.WriteLine("    --fragment-bin-tol X      fragment_bin_tol [0.02]");
@@ -149,6 +152,7 @@ namespace RealTimeSearch
                   case "--max-runtime": o.MaxRuntimeMs = int.Parse(args[++i], inv); break;
                   case "--max-scans": o.MaxScans = int.Parse(args[++i], inv); break;
                   case "--plain": o.Plain = true; break;
+                  case "--dump-scan": o.DumpScan = int.Parse(args[++i], inv); break;
                   case "--ms1-window": o.Ms1Window = double.Parse(args[++i], inv); break;
                   case "--twostage": o.TwoStage = true; break;
                   case "--iso-halfwidth": o.IsoHalfWidth = double.Parse(args[++i], inv); break;
@@ -510,6 +514,8 @@ namespace RealTimeSearch
                   }
                   if (order != MSOrderType.Ms2)
                      continue;
+                  if (o.DumpScan > 0 && scan != o.DumpScan)
+                     continue;
                   double[] mass, inten;
                   int n;
                   ReadPeaks(raw, scan, out mass, out inten, out n);
@@ -519,6 +525,14 @@ namespace RealTimeSearch
                   {
                      Array.Resize(ref mass, n);
                      Array.Resize(ref inten, n);
+                  }
+                  if (o.DumpScan > 0)
+                  {
+                     using (var pw = new StreamWriter(outFile.Substring(0, outFile.Length - ".chimeric.txt".Length) + ".scan" + scan + ".peaks.txt"))
+                     {
+                        for (int k = 0; k < n; ++k)
+                           pw.WriteLine(string.Format(inv, "{0:0.00000}\t{1:0.0}", mass[k], inten[k]));
+                     }
                   }
                   double mz;
                   int z;
@@ -573,6 +587,8 @@ namespace RealTimeSearch
 
          if (readError != null)
             Console.WriteLine(" Error reading {0}: {1} (the scans read before it are still reported)", rawPath, readError);
+         else if (o.DumpScan > 0 && nMs2 == 0)
+            Console.WriteLine(" Warning: --dump-scan {0}: no MS/MS scan with peaks has that number in {1}; nothing was searched and no peak file was written", o.DumpScan, rawPath);
 
          // ---- output: one row per reported peptide, scans in file order ----
          var ordered = outcomes.OrderBy(x => x.Scan.ScanNumber).ToList();
