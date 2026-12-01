@@ -15,6 +15,7 @@
 #include "Common.h"
 #include "CometSearch.h"
 #include "threading/SearchMemoryPool.h"
+#include "RtsProfile.h"
 #include <atomic>
 #include <unordered_map>
 
@@ -1799,6 +1800,7 @@ void CometSearch::SearchFragmentIndex(Query* pQuery,
 
    // Walk through the binned peaks in the spectrum and map them to the fragment index
    // to count all peptides that contain each fragment peak.
+   RtsProfile::Timer profileTimer(RtsProfile::FI_WALK);   // COMET_RTS_PROFILE; a no-op otherwise
    bool bTimeout = false;
    for (auto it2 = pQuery->vfRawFragmentPeakMass.begin();
       it2 != pQuery->vfRawFragmentPeakMass.end() && !bTimeout; ++it2)
@@ -1926,6 +1928,10 @@ void CometSearch::SearchFragmentIndex(Query* pQuery,
       }
    }
 
+   profileTimer.Next(RtsProfile::FI_SELECT);
+   if (RtsProfile::Enabled())
+      RtsProfile::Add(RtsProfile::FI_CANDIDATES, (long long)mPeptides.size());
+
    // copy mPeptides map to a vector of pairs and sort in
    // descending order of matched fragment ions
    if (g_staticParams.options.iMaxIndexRunTime > 0)
@@ -2007,6 +2013,7 @@ void CometSearch::SearchFragmentIndex(Query* pQuery,
    int iStartPos = 0;
    int iEndPos = 0;
    unsigned int uiNumScored = 0;
+   profileTimer.Next(RtsProfile::FI_SCORE);
 
    for (auto ix = vPeptides.begin(); ix != vPeptides.end(); ++ix)
    {
@@ -2164,6 +2171,8 @@ void CometSearch::SearchFragmentIndex(Query* pQuery,
             iLenPeptide, piVarModSites, &dbe, uiBinnedIonMasses, uiBinnedPrecursorNL, ix->second);
 
          uiNumScored++;
+         if (RtsProfile::Enabled())
+            RtsProfile::Add(RtsProfile::FI_SCORED, 1);
          if (uiNumScored >= FRAGINDEX_MAX_NUMSCORED)
             break;
 

@@ -17,6 +17,7 @@
 #include "Common.h"
 #include "CometMassSpecUtils.h"
 #include "CometSearch.h"
+#include "RtsProfile.h"
 #include "CometPostAnalysis.h"
 #include "CometPreprocess.h"
 #include "CometWriteSqt.h"
@@ -2785,6 +2786,8 @@ void CometSearchManager::FinalizeSingleSpectrumSearch()
 {
    if (singleSearchInitializationComplete.load(std::memory_order_acquire))
    {
+      RtsProfile::Print();   // COMET_RTS_PROFILE totals; prints nothing when off
+
       // Deallocate search memory
       CometSearch::DeallocateMemory(g_staticParams.options.iNumThreads);
 
@@ -3093,12 +3096,20 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
    // the binned sqrt-intensity spectrum needed for fragment-ion matching below.
    double* pdTmpSpectrum = CometPreprocess::GetRtsRawDataBuffer();
 
+   // COMET_RTS_PROFILE (RtsProfile.h): this search's category and phase timer; no-ops when off.
+   RtsProfile::Category() = (dToleranceMZ > 0.0) ? 1 : 0;
+   if (RtsProfile::Enabled())
+      RtsProfile::Add(RtsProfile::CALLS, 1);
+   RtsProfile::Timer profileTotal(RtsProfile::TOTAL);
+   RtsProfile::Timer profilePhase(RtsProfile::PREPROCESS);
+
    // Step 1: Preprocess into a thread-local Query* (does NOT touch session.queries)
 #ifdef RTS_TIMING
    tTimingMark = hrc::now();
 #endif
    Query* pQuery = CometPreprocess::PreprocessSingleSpectrumThreadLocal(
       iPrecursorCharge, dMZ, pdMass, pdInten, iNumPeaks, pdTmpSpectrum, dToleranceMZ);
+   profilePhase.Next(RtsProfile::UNATTRIBUTED);   // preprocessing ends here; the phases after it have their own timers
 #ifdef RTS_TIMING
    llPreprocess = std::chrono::duration_cast<chus>(hrc::now() - tTimingMark).count();
 #endif
@@ -3139,7 +3150,10 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
 #ifdef RTS_TIMING
    tTimingMark = hrc::now();
 #endif
-   bSucceeded = CometSearch::RunSearch(pQuery);
+   {
+      RtsProfile::Timer profileRun(RtsProfile::RUNSEARCH);
+      bSucceeded = CometSearch::RunSearch(pQuery);
+   }
 #ifdef RTS_TIMING
    llRunSearch = std::chrono::duration_cast<chus>(hrc::now() - tTimingMark).count();
 #endif

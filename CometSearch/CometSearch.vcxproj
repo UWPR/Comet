@@ -100,6 +100,7 @@
     <ClInclude Include="CometModificationsPermuter.h" />
     <ClInclude Include="CometPeptideIndex.h" />
     <ClInclude Include="CometPostAnalysis.h" />
+    <ClInclude Include="RtsProfile.h" />
     <ClInclude Include="CometPreprocess.h" />
     <ClInclude Include="CometSearch.h" />
     <ClInclude Include="CometSearchManager.h" />
