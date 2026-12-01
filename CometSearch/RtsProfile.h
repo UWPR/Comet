@@ -26,7 +26,9 @@
 //
 // Phases: preprocess, run search (split, for a fragment-ion index search, into the index walk
 // that counts matched fragments per peptide, the candidate selection and sort, and the scoring
-// of the selected candidates), and everything after the search (post-analysis and results).
+// of the selected candidates), and everything after the search (split into the result sort,
+// SP, E-value, delta-Cn, and building the result rows, matched-fragment lists and removal bins;
+// after_search_ms is the whole remainder, so it also holds the small unattributed gaps).
 
 #include <atomic>
 #include <chrono>
@@ -35,7 +37,8 @@
 
 struct RtsProfile
 {
-   enum Field { CALLS, TOTAL, PREPROCESS, RUNSEARCH, FI_WALK, FI_SELECT, FI_SCORE, FI_CANDIDATES, FI_SCORED, UNATTRIBUTED, NUM_FIELDS };
+   enum Field { CALLS, TOTAL, PREPROCESS, RUNSEARCH, FI_WALK, FI_SELECT, FI_SCORE, FI_CANDIDATES, FI_SCORED, UNATTRIBUTED,
+                AFTER_SORT, AFTER_SP, AFTER_EVALUE, AFTER_DELTACN, AFTER_RESULTS, NUM_FIELDS };
 
    static bool Enabled()
    {
@@ -107,9 +110,12 @@ struct RtsProfile
          const double dSel = Total(c, FI_SELECT).load() / 1e6;
          const double dScore = Total(c, FI_SCORE).load() / 1e6;
          fprintf(stderr, "COMET_RTS_PROFILE\t%s\tsearches %lld\ttotal_ms %.1f\tmean_us %.1f\tpreprocess_ms %.1f\trunsearch_ms %.1f\t"
-            "fi_walk_ms %.1f\tfi_select_ms %.1f\tfi_score_ms %.1f\tafter_search_ms %.1f\tcandidates_per_search %.1f\tscored_per_search %.1f\n",
+            "fi_walk_ms %.1f\tfi_select_ms %.1f\tfi_score_ms %.1f\tafter_search_ms %.1f\tcandidates_per_search %.1f\tscored_per_search %.1f\t"
+            "after_sort_ms %.1f\tafter_sp_ms %.1f\tafter_evalue_ms %.1f\tafter_deltacn_ms %.1f\tafter_results_ms %.1f\n",
             pszCat[c], llCalls, dTotal, 1000.0 * dTotal / llCalls, dPre, dRun, dWalk, dSel, dScore, dTotal - dPre - dRun,
-            (double)Total(c, FI_CANDIDATES).load() / llCalls, (double)Total(c, FI_SCORED).load() / llCalls);
+            (double)Total(c, FI_CANDIDATES).load() / llCalls, (double)Total(c, FI_SCORED).load() / llCalls,
+            Total(c, AFTER_SORT).load() / 1e6, Total(c, AFTER_SP).load() / 1e6, Total(c, AFTER_EVALUE).load() / 1e6,
+            Total(c, AFTER_DELTACN).load() / 1e6, Total(c, AFTER_RESULTS).load() / 1e6);
       }
    }
 };

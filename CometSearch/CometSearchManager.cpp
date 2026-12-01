@@ -3154,6 +3154,7 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
       RtsProfile::Timer profileRun(RtsProfile::RUNSEARCH);
       bSucceeded = CometSearch::RunSearch(pQuery);
    }
+   RtsProfile::Timer profileAfter(RtsProfile::UNATTRIBUTED);   // the phases after the search
 #ifdef RTS_TIMING
    llRunSearch = std::chrono::duration_cast<chus>(hrc::now() - tTimingMark).count();
 #endif
@@ -3194,6 +3195,7 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
          goto cleanup_results;
    }
 
+   profileAfter.Next(RtsProfile::AFTER_SORT);
 #ifdef RTS_TIMING
    tTimingMark = hrc::now();
 #endif
@@ -3241,7 +3243,9 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
 #ifdef RTS_TIMING
       tTimingMark = hrc::now();
 #endif
+      profileAfter.Next(RtsProfile::AFTER_SP);
       CometPostAnalysis::CalculateSP(pQuery->_pResults, pQuery, takeSearchResultsN);
+      profileAfter.Next(RtsProfile::AFTER_EVALUE);
 #ifdef RTS_TIMING
       llCalcSP = std::chrono::duration_cast<chus>(hrc::now() - tTimingMark).count();
       tTimingMark = hrc::now();
@@ -3256,6 +3260,7 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
       }
 
       CometPostAnalysis::CalculateEValue(pQuery, false);
+      profileAfter.Next(RtsProfile::AFTER_DELTACN);
 #ifdef RTS_TIMING
       llCalcEValue = std::chrono::duration_cast<chus>(hrc::now() - tTimingMark).count();
       tTimingMark = hrc::now();
@@ -3270,6 +3275,7 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
       }
 
       CometPostAnalysis::CalculateDeltaCn(pQuery);
+      profileAfter.Next(RtsProfile::UNATTRIBUTED);
 #ifdef RTS_TIMING
       llCalcDeltaCn = std::chrono::duration_cast<chus>(hrc::now() - tTimingMark).count();
 #endif
@@ -3336,6 +3342,7 @@ int CometSearchManager::SearchSingleSpectrumCore(const int takeN,
    // docs/RealTimeSearch.md's supported-DB-types summary. Left as dead code rather than
    // removed, since it costs nothing to keep and documents what *would* be needed if
    // FASTA_DB RTS support were ever added.
+   profileAfter.Next(RtsProfile::AFTER_RESULTS);
 #ifdef RTS_TIMING
    tTimingMark = hrc::now();
 #endif
