@@ -834,6 +834,12 @@ iCharge, dIsolationCenterMZ, dIsolationHalfWidthMZ, zmin, zmax, ...)` builds the
 (`iCharge <= 0`: the primary stage tries every charge in the range at `dMZ`).
 `RealtimeSearch.exe chimericraw ... --twostage [--iso-halfwidth X] [--max-expect2 X]
 [--secondary-always]` reads the isolation center and width from the RAW scan event.
+By default one thread reads the RAW file while the others search, and the reported wall time
+includes the reading; the console shows how the reader's time splits into reading and waiting on
+a full queue, and the search threads' time into handling scans and waiting for one. With
+`--preload` every MS/MS scan is read into memory first and the wall time covers the searches
+only: use it to measure search throughput (on a 83,673-scan Orbitrap file the plain search at
+8 threads was reader-limited at about 12,100 scans/s and reached about 29,200 scans/s preloaded).
 `rts_repro` chimeric mode 3 is the Linux equivalent. Test: T93.
 
 **Open.** Measurements and the check of the secondary identifications are kept with the paper

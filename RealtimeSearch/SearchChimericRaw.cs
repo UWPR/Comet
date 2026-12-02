@@ -55,6 +55,7 @@ namespace RealTimeSearch
          public double IsoHalfWidth = 0.0;    // --iso-halfwidth: secondary window half-width in m/z; 0 = half the RAW file's isolation width
          public double MaxExpect2 = -1.0;     // --max-expect2: E-value cutoff of the secondary stage; < 0 = --max-expect
          public bool SecondaryAlways = false; // --secondary-always: search the isolation window even when the first stage reported nothing
+         public bool Preload = false;         // --preload: read every MS/MS scan into memory before the searches start
          public double Ms1Window = 0.0;       // --ms1-window X: write the preceding MS1 scan's peaks within isolation center +/- X m/z to <rawname>.ms1win.txt
          public int DumpScan = 0;             // --dump-scan N: search only MS/MS scan N and write its peaks to <rawname>.scanN.peaks.txt
          public bool Plain = false;           // --plain: the plain search at the instrument's charge instead of the chimeric loop
@@ -113,6 +114,8 @@ namespace RealTimeSearch
          Console.WriteLine("    --iso-halfwidth X     two-stage: secondary window half-width in m/z [half the RAW file's isolation width]");
          Console.WriteLine("    --max-expect2 X       two-stage: E-value cutoff of the secondary stage [--max-expect]");
          Console.WriteLine("    --secondary-always    two-stage: search the isolation window even when the first stage reported nothing");
+         Console.WriteLine("    --preload             read every MS/MS scan into memory first; the wall time then covers the searches only");
+         Console.WriteLine("                          (default: one thread reads the file while the others search, and wall time includes it)");
          Console.WriteLine("    --dump-scan N         search only MS/MS scan N and write its centroids (m/z, intensity) to <rawname>.scanN.peaks.txt;");
          Console.WriteLine("                          with RTS_CHIMERIC_DEBUG=2 the console then shows that one call's removed bins");
          Console.WriteLine("    --ms1-window X        also write <rawname>.ms1win.txt: per MS/MS scan, the isolation center and width, the");
@@ -158,6 +161,7 @@ namespace RealTimeSearch
                   case "--iso-halfwidth": o.IsoHalfWidth = double.Parse(args[++i], inv); break;
                   case "--max-expect2": o.MaxExpect2 = double.Parse(args[++i], inv); break;
                   case "--secondary-always": o.SecondaryAlways = true; break;
+                  case "--preload": o.Preload = true; break;
                   case "--fragment-bin-tol": o.FragmentBinTol = double.Parse(args[++i], inv); break;
                   case "--fragment-bin-offset": o.FragmentBinOffset = double.Parse(args[++i], inv); break;
                   case "--theoretical-fragment-ions": o.TheoreticalFragmentIons = int.Parse(args[++i], inv); break;
@@ -403,18 +407,31 @@ namespace RealTimeSearch
          }
 
          var outcomes = new ConcurrentBag<ScanOutcome>();
-         var queue = new BlockingCollection<ScanItem>(boundedCapacity: 4 * o.Threads + 64);
+         // --preload: the queue holds the whole file and the search threads wait at the gate until it is read
+         var queue = o.Preload ? new BlockingCollection<ScanItem>()
+                               : new BlockingCollection<ScanItem>(boundedCapacity: 4 * o.Threads + 64);
+         var startGate = new System.Threading.ManualResetEventSlim(!o.Preload);
          var watchAll = Stopwatch.StartNew();
          int nMs2 = 0;
          string readError = null;
+         // Where the wall time goes: the reader's time split into reading the RAW file and waiting on a full
+         // queue, and the search threads' time split into handling scans and waiting for the reader.
+         long idleTicks = 0, busyTicks = 0;
+         var watchReader = new Stopwatch();
+         var watchQueueFull = new Stopwatch();
 
          var tasks = new Task[o.Threads];
          for (int t = 0; t < o.Threads; ++t)
          {
             tasks[t] = Task.Run(() =>
             {
+               startGate.Wait();
+               var idle = Stopwatch.StartNew();
+               var busy = new Stopwatch();
                foreach (ScanItem s in queue.GetConsumingEnumerable())
                {
+                  idle.Stop();
+                  busy.Start();
                   var r = new ScanOutcome { Scan = s };
                   try
                   {
@@ -473,7 +490,12 @@ namespace RealTimeSearch
                   s.Mass = null;       // release the peaks; only the row data is kept
                   s.Intensity = null;
                   outcomes.Add(r);
+                  busy.Stop();
+                  idle.Start();
                }
+               idle.Stop();
+               System.Threading.Interlocked.Add(ref idleTicks, idle.ElapsedTicks);
+               System.Threading.Interlocked.Add(ref busyTicks, busy.ElapsedTicks);
             });
          }
 
@@ -484,6 +506,7 @@ namespace RealTimeSearch
             ms1Writer = new StreamWriter(outFile.Substring(0, outFile.Length - ".chimeric.txt".Length) + ".ms1win.txt");
             ms1Writer.WriteLine("scan\tisolation_mz\tisolation_width\tms1_scan\tms1_peaks");
          }
+         watchReader.Start();
          try
          {
             using (IRawDataPlus raw = RawFileReaderAdapter.FileFactory(rawPath))
@@ -552,7 +575,7 @@ namespace RealTimeSearch
                      }
                      ms1Writer.WriteLine(sb.ToString());
                   }
-                  queue.Add(new ScanItem
+                  var item = new ScanItem
                   {
                      ScanNumber = scan,
                      RetentionTimeSec = 60.0 * raw.RetentionTimeFromScanNumber(scan),
@@ -562,7 +585,10 @@ namespace RealTimeSearch
                      IsolationWidth = isoWidth,
                      Mass = mass,
                      Intensity = inten
-                  });
+                  };
+                  watchQueueFull.Start();    // Add() returns at once unless the queue is full
+                  queue.Add(item);
+                  watchQueueFull.Stop();
                   ++nMs2;
                   if (nMs2 % 2000 == 0)
                      Console.Write("\r read {0} MS/MS scans (scan {1} of {2})", nMs2, scan, last);
@@ -577,7 +603,13 @@ namespace RealTimeSearch
          }
          finally
          {
+            watchReader.Stop();
             queue.CompleteAdding();
+            if (o.Preload)
+            {
+               watchAll.Restart();     // the wall time starts here: every scan is in memory
+               startGate.Set();
+            }
             if (ms1Writer != null)
                ms1Writer.Dispose();
          }
@@ -656,6 +688,14 @@ namespace RealTimeSearch
          Console.WriteLine(" wrote {0}", outFile);
          Console.WriteLine(" MS/MS scans searched:             {0} in {1:0.0} s wall ({2} threads); mean call {3:0.0} ms",
             nScans, watchAll.Elapsed.TotalSeconds, o.Threads, nScans > 0 ? sumMs / nScans : 0.0);
+         if (o.Preload)
+            Console.WriteLine(" preload:                          {0:0.00} s reading the RAW file before the searches (not in the wall time)",
+               watchReader.Elapsed.TotalSeconds);
+         else
+            Console.WriteLine(" reader thread:                    {0:0.00} s reading the RAW file, {1:0.00} s waiting on a full queue",
+               watchReader.Elapsed.TotalSeconds - watchQueueFull.Elapsed.TotalSeconds, watchQueueFull.Elapsed.TotalSeconds);
+         Console.WriteLine(" search threads (sum of {0}):       {1:0.00} s handling scans, {2:0.00} s waiting for a scan",
+            o.Threads, busyTicks / (double)Stopwatch.Frequency, idleTicks / (double)Stopwatch.Frequency);
          Console.WriteLine(" spectra with 0 / 1 / 2 / 3+ peptides: {0} / {1} / {2} / {3}", histogram[0], histogram[1], histogram[2], histogram[3]);
          Console.WriteLine(" peptide rows:                     {0} ({1} at iteration >= 1; {2} decoy)", rows, rowsLater, decoyRows);
          Console.Write(" rows by charge found at:         ");
