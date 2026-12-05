@@ -202,6 +202,7 @@ inline float PrimaryScore(const Results& r)
       case 5:  return r.fXcorrPredLin;
       case 6:  return r.fXcorrPredN;
       case 7:  return r.fIntensityScoreM;
+      case 8:  return r.fXcorr + (float)g_staticParams.options.dIntensityHybridWeight * r.fIntensityScoreM;   // hybrid chooser (Phase 3r)
       default: return r.fXcorr;
    }
 }
@@ -217,6 +218,7 @@ inline double PrimaryScoreOf(double dXcorr, double dIntensityScore, double dInte
       case 5:  return dXcorrPredLin;
       case 6:  return dXcorrPredN;
       case 7:  return dIntensityScoreM;
+      case 8:  return dXcorr + g_staticParams.options.dIntensityHybridWeight * dIntensityScoreM;
       default: return dXcorr;
    }
 }

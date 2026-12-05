@@ -3248,7 +3248,7 @@ def _t41_search_params(comet_exe, idx, ms2, txt, fmt, inten_file, primary, extra
 
 @register("t41_primary_score_switch")
 def test_t41_primary_score_switch(comet_exe):
-    """T41: primary_score = 1-6 run end to end and produce the same PSM as xcorr mode on the
+    """T41: primary_score = 1-8 run end to end and produce the same PSM as xcorr mode on the
     single-candidate fixture (identical xcorr, e-value and cosine columns; num/rank 1);
     primary_score without an intensity file, with decoy_search, or an out-of-range value
     are refused or reset as documented."""
@@ -3264,7 +3264,7 @@ def test_t41_primary_score_switch(comet_exe):
                 + [(inten.peak_code(inten.CH_Y, pos), 150) for pos in range(2, 7)]
         _t39_write_inten(good, idx, [((0, 0, -1, -1), peaks), ((0, -1, -1, -1), [])])
         rows_by_mode = {}
-        for primary in (0, 1, 2, 3, 4, 5, 6, 7):
+        for primary in (0, 1, 2, 3, 4, 5, 6, 7, 8):
             rc, out, hdr, rows = _t41_search_params(comet_exe, idx, ms2, txt, fmt, good, primary,
                                                     extra="xcorr_pred_norm_mode = 2\nxcorr_pred_norm_param = 100\n")
             check(rc == 0, f"primary_score={primary}: search failed (rc={rc}):\n{out[-800:]}", failures)
@@ -3275,9 +3275,9 @@ def test_t41_primary_score_switch(comet_exe):
                 rows_by_mode[primary] = (hdr, rows[0])
             else:
                 check(False, f"primary_score={primary}: no output row", failures)
-        if len(rows_by_mode) == 7:
+        if len(rows_by_mode) == 9:
             h0, r0 = rows_by_mode[0]
-            for primary in (1, 2, 3, 4, 5, 6):
+            for primary in (1, 2, 3, 4, 5, 6, 7, 8):
                 h, r = rows_by_mode[primary]
                 for col in ("xcorr", "e-value", "intensity_score", "intensity_score_bg", "xcorr_pred", "xcorr_pred_g", "xcorr_pred_lin", "xcorr_pred_n", "sp_score", "ions_matched", "modified_peptide"):
                     check(r[h.index(col)] == r0[h0.index(col)],
@@ -3314,7 +3314,7 @@ def test_t41_primary_score_switch(comet_exe):
             idx.unlink(missing_ok=True)
             rebuilt = _t39_build_idx(comet_exe, failures)
             check(rebuilt is not None, "rebuilding the plain fixture index failed", failures)
-        rc, out, hdr, rows = _t41_search_params(comet_exe, idx, ms2, txt, fmt, good, 8)
+        rc, out, hdr, rows = _t41_search_params(comet_exe, idx, ms2, txt, fmt, good, 9)
         check(rc == 0 and "primary_score must be 0" in out and rows is not None and len(rows) == 1,
               f"out-of-range primary_score must warn and fall back to xcorr, got rc={rc}:\n{out[-500:]}", failures)
     finally:
