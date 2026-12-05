@@ -1526,6 +1526,74 @@ and Altimeter are convertible and storable as-is (their a/immonium/internal/neut
 dropped by the b/y-only ladder); a full evaluation would cost ~30 / ~25 min of Koina time, and
 UniSpec's extra ion types would only matter with a ladder extension on the scorer side.
 
+**Phase 3s addendum 3 (2026-12-04): TMT-specific peaks are xcorr's problem, not the cosine's.**
+Hypothesis (user): the shrunk cosine tolerates tag-specific peaks -- TMTc complement reporter ions,
+loss of the whole tag from the precursor, tagged-lysine immonium ions -- worse than xcorr does.
+Survey first (`20261204_tmtpeaks/tmt_peak_survey.py`; 6,777 xcorr-confident A2 PSMs, b/y z1-3 at
++/-0.6 Da): a median 64% of the TIC is non-b/y and the base peak is non-b/y in 40% of spectra. The
+dominant unexplained ions: precursor minus NH3/H2O and double losses (loss 17/18/35/36 Da at charge z,
+40-60% of base), the TMTc cluster (loss 153-162 Da at charge z-1 -- reporter + CO across the 16-plex
+channels -- in ~1,000 of the 2+ spectra), whole-tag loss (-304 at z-1), -64 (CH3SOH of oxidized Met),
+and m/z 451.3/452.3/508.3/509.3 -- which are NOT tag fragments but the y1/y2 ions of K-terminal
+peptides (K+TMTpro+H2O+H = 451.32, +G = 508.34), unexplained only when they occur in R-terminal
+spectra as internal fragments. Test: a precursor-aware mzXML -> .ms2 filter
+(`mzxml_filter_to_ms2.py`; the unfiltered conversion reproduces the mzXML search: xcorr 6,777 = 6,777,
+167 of 35,691 units differ by text precision) at two levels, tmtc = TMTc cluster + whole-tag loss
+(1.7% of peaks removed), tmtcprec = + precursor (+/-1.5) and its 16-19 / 33-38 / 62-66 Da losses
+(2.8%); A2 + A4 on the 7-30 index, window 400-1600, +1 FDR:
+
+| model / filter | xcorr | e-value | shrunk cosine | gap | xcorr-chosen, cos-ranked | fit conf / decoy |
+|---|---|---|---|---|---|---|
+| Carafe, none | 14,145 | 15,793 | 12,259 | -13.3% | 17,576 (+24.3%) | 0.933 / 0.528 |
+| Carafe, tmtc | 14,330 | 15,822 | 11,990 | -16.3% | 17,414 (+21.5%) | 0.931 / 0.527 |
+| Carafe, tmtcprec | 14,876 | 16,023 | 11,811 | -20.6% | 17,255 (+16.0%) | 0.931 / 0.534 |
+| Prosit, none | 14,145 | 15,793 | 9,777 | -30.9% | 16,080 (+13.7%) | 0.910 / 0.532 |
+| Prosit, tmtc | 14,330 | 15,822 | 9,517 | -33.6% | 15,893 (+10.9%) | 0.909 / 0.532 |
+| Prosit, tmtcprec | 14,876 | 16,023 | 9,357 | -37.1% | 15,594 (+4.8%) | 0.907 / 0.536 |
+
+xcorr by charge none -> tmtc -> tmtcprec: 2+ 5,930 -> 6,171 -> 6,242, 3+ 9,022 -> 9,044 -> 9,129, 4+
+756 -> 759 -> 756. Mokapot (3-seed means): xcorr +mok N-1 17,687 -> 17,907 -> 18,053 (+2.1%); Carafe
+cosine +mok 18,536 (+4.8%) -> 18,487 (+3.2%) -> 18,364 (+1.7%); Prosit 17,849 (+0.9%) -> 17,737 ->
+17,583 (-2.6%). Negative control (first pass, `tmt`/`tmtprec` levels that also removed the
+451/452/508/509 "tag fragments"): deleting a real ladder ion costs the cosine 12% at once (12,259 ->
+10,761; fit 0.933 -> 0.906) while xcorr still gains (14,664 / 15,024).
+Conclusion: hypothesis not supported, the opposite holds. Removing the TMTc cluster and whole-tag
+loss raises xcorr +1.3% and the precursor-loss family a further +3.9% (+5.2% in all, almost all at
+2+), while the cosine's fit on true targets is unchanged and it loses 2-4% -- the gap widens at every
+step. The score forms predict it: the cosine evaluates only the candidate's own b/y bins, so an
+off-ladder peak is invisible to it (its only cost is the occasional chance coincidence), whereas
+xcorr's ten-window normalization lets a dominant TMTc or precursor-loss peak suppress every real ion
+in its window. By-product worth keeping: a precursor-aware removal of the TMTc cluster and the
+precursor's neutral losses is a ~5% xcorr improvement on TMT-CID data (the strictly tag-specific part
+~1%); Comet's remove_precursor_peak covers only the precursor itself, not its losses or the
+charge-reduced cluster. Outputs `20261028_paper/tmt30_{carafe,prosit}_{none,tmtc,tmtcprec,tmt,tmtprec}/`.
+
+**Phase 3s addendum 4 (2026-12-04): uniform-intensity ablation -- the predicted intensities carry
+the whole gain.** On 20240508_Lu_100ng_Hela_ITMS2_01 (7-30 OxMet index) the library intensities were
+set to 1 in two ways: (a) every stored predicted peak (the top-32 ions with rel. intensity >= 1%)
+given q = 255 -- the prediction still says which ions appear, not how strongly; (b) every b/y z1/z2
+ladder position of every peptide set to 1 (store rebuilt from all-ones chunk predictions,
+`carafe.py inten --max-peaks 255`) -- no prediction at all, a theoretical-spectrum cosine. Both bind
+100% of variants. Rank-1 PSMs at 1% FDR (+1):
+
+| variant | xcorr | e-value | shrunk cosine (primary) | xcorr-chosen, cosine-ranked | TMP p0 -> p7 | fit conf / decoy (2+ / 3+) |
+|---|---|---|---|---|---|---|
+| Carafe predicted intensities | 11,235 | 20,025 | **20,323 (+80.9%)** | 31,740 (+182%) | 65.93 -> 67.70 | 0.908 / 0.526 (0.962 / 0.844) |
+| (a) predicted peaks, intensities = 1 | 11,235 | 20,025 | **0** | 11,581 (+3.1%) | 65.93 -> 62.53 | 0.833 / 0.605 (0.885 / 0.780) |
+| (b) full b/y ladder, intensities = 1 | 11,235 | 20,025 | **0** | 0 | 65.93 -> 53.74 | 0.743 / 0.714 (0.793 / 0.702) |
+
+Rank-1 agreement with the Carafe-cosine search: 42% (a), 13% (b). The collapse is arithmetic, not
+a bug: with p_i = 1 the cosine reduces to sum(o_i) / (sqrt(n) * sqrt(sum o_i^2)), the mean-to-RMS
+ratio of the observed intensities over the ladder -- a flatness statistic, maximal when the observed
+intensities are equal across all ladder bins, which with 1-Da bins and ~400 peaks per spectrum
+describes a decoy collecting many small chance matches and penalizes a true peptide whose signal
+sits in a few intense b/y ions (TMP 53.7% for the full ladder, chance = 50%). Variant (a) keeps only
+ion presence and retains a little separation (0.83 vs 0.61) but cannot choose or rank. Conclusion:
+the +81% / +182% on this file is carried entirely by the predicted intensity PATTERN; the cosine
+form alone, or a theoretical-spectrum cosine, is worse than xcorr on every measure. This is the
+ablation that justifies the approach. Intensity files and logs `20261204_uniform/`, outputs
+`20261028_paper/itms2_30_uniform_{peaks,ladder}/`.
+
 **Phase 2: primary-score switch. DONE 2026-09-04 (commit `a18a2a8c`; results in Phases 3a-3m).** Original plan: Section 2.5 in full, RTS plumbing, init validation.
 T41: same fixture searched with `primary_score=0/1` changes rank order as predicted;
 T22-style 1-vs-8-thread RTS determinism with `primary_score=1`. Full-scale: PSMs at 1% FDR
