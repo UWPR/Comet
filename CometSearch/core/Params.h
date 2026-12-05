@@ -114,6 +114,26 @@ struct Options
                                   // cos * m/(m + m0) (Phase 3j); <= 0 disables the shrinkage
                                   // (the column then equals intensity_score). Default 5
                                   // (chooser m0 sweep, design doc Phase 3l addendum).
+   double dIntensityScoreMinMz;  // intensity_score_min_mz: predicted ladder slots whose fragment m/z is below
+                                  // this leave the cosine entirely (dot, |o|, |p| and the matched count m) --
+                                  // for MS2 scans whose range starts above the lowest predicted fragments
+                                  // (e.g. the 400 m/z start of the TMTpro ion-trap scans), where such peaks
+                                  // can never be observed. 0 (default) = off. Experiment knob, Phase 3q.
+   double dIntensityScoreMaxMz;  // intensity_score_max_mz: the matching ceiling (slots binned above it leave the
+                                  // cosine), for a fixed scan-range top such as the TMTpro scans' 1600 m/z;
+                                  // 0 (default) = off.
+   double dIntensityHybridWeight; // intensity_hybrid_weight k of primary_score = 8, xcorr + k * intensity_score_m
+                                  // (Phase 3r: the shrunk cosine ranks xcorr's picks well everywhere but chooses
+                                  // worse than xcorr on TMT CID; the hybrid keeps xcorr's picking). Default 2.
+   int iIntensityScoreScanWindow; // intensity_score_scan_window: 1 = restrict the cosine to each spectrum's own
+                                  // scan window (Query::dScanWindowLow/High; predicted slots outside it leave
+                                  // dot, |o|, |p| and m), the per-spectrum form of the fixed min/max knobs, which
+                                  // still apply on top as further bounds. 0 (default, for now) = off.
+   int iIntensityEvalueDecoys;   // intensity_evalue_decoys: # of entries in the per-spectrum intensity_score_m
+                                  // histogram behind the intensity_evalue column -- the real scored candidates
+                                  // topped up to this count with flat-pattern synthetic decoys (the cosine
+                                  // analogue of EXPECT_DECOY_SIZE for the xcorr e-value); 0 (default) = off,
+                                  // max EXPECT_DECOY_SIZE. Needs predicted_intensity_file. Phase 3p of the design doc.
    double dMS1MinMass;           // low mass cutoff in MS1 query/library spectra
    double dMS1MaxMass;           // high mass cutoff in MS1 query/library spectra
    IntRange scanRange;
@@ -447,6 +467,11 @@ struct StaticParams
       options.sFragIndexPredictedMaskFile = "";
       options.sPredictedIntensityFile = "";
       options.iPrimaryScore = 0;
+      options.iIntensityEvalueDecoys = 0;
+      options.dIntensityScoreMinMz = 0.0;
+      options.dIntensityScoreMaxMz = 0.0;
+      options.iIntensityScoreScanWindow = 0;
+      options.dIntensityHybridWeight = 2.0;
       options.dIntensityScoreM0 = 5.0;   // (docs/20260903_IntensityScore_design.md Phase 3l m0 sweep)
       options.iXcorrPredNormMode = 2;      // fixed 75-Da windows: the 15-file sweep's single-value choice
       options.dXcorrPredNormParam = 75.0;  // (docs/20260903_IntensityScore_design.md Phase 3d)

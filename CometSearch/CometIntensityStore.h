@@ -160,6 +160,13 @@ public:
       return WEIGHT_FLOOR + (1.0f - WEIGHT_FLOOR) * p * p;
    }
 
+   // The ladder-bin window the cosine is restricted to for this spectrum: the spectrum's scan
+   // range under intensity_score_scan_window, narrowed by the fixed intensity_score_min_mz /
+   // _max_mz knobs; iMinBin 0 / iMaxBin INT_MAX when unbounded. Slots with bin < iMinBin or
+   // bin > iMaxBin leave dot, |o|, |p| and the matched count. Shared with the intensity
+   // e-value's decoy scoring (CometPostAnalysis::AddIntensityDecoys).
+   static void ScanWindowBins(const Query* pQuery, int& iMinBin, int& iMaxBin);
+
    static uint64_t MissingLookups();
 
    // Releases everything (called from the search strategies' finalize()).

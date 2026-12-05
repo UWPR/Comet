@@ -125,6 +125,9 @@ struct SpectrumInfoInternal
    unsigned short    usiChargeState;
    unsigned short    usiMaxFragCharge;
    double dTotalIntensity;
+   double dScanWindowLow;     // the MS2 scan's acquisition m/z range (mzXML startMz/endMz, mzML scan window
+   double dScanWindowHigh;    // limits; lowest/highest observed m/z when a format carries no range); 0 = unknown.
+                              // intensity_score_scan_window restricts the predicted-intensity cosine to it.
    float  fRTime;
    char   szMango[32];                // Mango encoding
    char   szNativeID[SIZE_NATIVEID];  // nativeID string from mzML
@@ -136,6 +139,8 @@ struct PreprocessStruct
 {
    int    iHighestIon;
    double dHighestIntensity;
+   double dLowestMz;          // lowest / highest m/z actually loaded (LoadIons) -- the scan-window
+   double dHighestMz;         // fallback for formats that carry no acquisition range
 };
 
 struct OBOStruct           // stores info read from OBO file
@@ -1209,6 +1214,8 @@ struct Query
       _spectrumInfoInternal.iHighestIon = 0;
       _spectrumInfoInternal.iScanNumber = 0;
       _spectrumInfoInternal.dTotalIntensity = 0.0;
+      _spectrumInfoInternal.dScanWindowLow = 0.0;
+      _spectrumInfoInternal.dScanWindowHigh = 0.0;
 
       _pResults = NULL;
       _pDecoys = NULL;

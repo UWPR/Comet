@@ -573,6 +573,26 @@ double CometIntensityStore::NormXcorrValue(const Query* pQuery, int bin, bool bF
 }
 
 
+void CometIntensityStore::ScanWindowBins(const Query* pQuery, int& iMinBin, int& iMaxBin)
+{
+   iMinBin = 0;
+   iMaxBin = INT_MAX;
+   const double dInvBW = g_staticParams.dInverseBinWidth;
+   const double dOff = g_staticParams.dOneMinusBinOffset;
+   if (g_staticParams.options.iIntensityScoreScanWindow)
+   {
+      if (pQuery->_spectrumInfoInternal.dScanWindowLow > 0.0)
+         iMinBin = (int)(pQuery->_spectrumInfoInternal.dScanWindowLow * dInvBW + dOff);
+      if (pQuery->_spectrumInfoInternal.dScanWindowHigh > 0.0)
+         iMaxBin = (int)(pQuery->_spectrumInfoInternal.dScanWindowHigh * dInvBW + dOff);
+   }
+   if (g_staticParams.options.dIntensityScoreMinMz > 0.0)
+      iMinBin = std::max(iMinBin, (int)(g_staticParams.options.dIntensityScoreMinMz * dInvBW + dOff));
+   if (g_staticParams.options.dIntensityScoreMaxMz > 0.0)
+      iMaxBin = std::min(iMaxBin, (int)(g_staticParams.options.dIntensityScoreMaxMz * dInvBW + dOff));
+}
+
+
 double CometIntensityStore::Score(const Decoded& d,
                                   const unsigned int uiBinnedIonMasses[MAX_FRAGMENT_CHARGE + 1][NUM_ION_SERIES][MAX_PEPTIDE_LEN][VMODS + 2],
                                   int iLenPeptide,
@@ -602,6 +622,16 @@ double CometIntensityStore::Score(const Decoded& d,
    double dShiftDot = 0.0;   // sum_i p_i * (W_i - o_i): the 2*offset shifted dot products summed
    const int iOffset = g_staticParams.iXcorrProcessingOffset;
    const int iArraySize = pQuery->_spectrumInfoInternal.iArraySize;
+   // intensity_score_min_mz (Phase 3q): ladder slots binned below this leave the score
+   // entirely -- the scan range cannot hold them, so a predicted peak there would only
+   // deflate the cosine of the candidate that predicts it. Their predicted weight is taken
+   // back out of |p| (Decode() summed every peak). 0 = no floor (iMinBin 0 excludes nothing).
+   // Window: the spectrum's own scan range under intensity_score_scan_window, with the fixed
+   // intensity_score_min_mz / _max_mz knobs as further bounds; iMinBin 0 / iMaxBin INT_MAX = none.
+   int iMinBin = 0;
+   int iMaxBin = INT_MAX;
+   ScanWindowBins(pQuery, iMinBin, iMaxBin);
+   double dPredNorm2 = d.dPredNorm2;
 
    // Observed value at a bin, 0 past either edge or in an unallocated sparse block.
    auto obs = [&](int b) -> double
@@ -647,7 +677,9 @@ double CometIntensityStore::Score(const Decoded& d,
          for (int ctLen = 0; ctLen < iLenMinus1; ++ctLen)
          {
             unsigned int bin = uiBinnedIonMasses[ctCharge][ctIonSeries][ctLen][0];
-            if (bin > 0)
+            if (bin > 0 && ((int)bin < iMinBin || (int)bin > iMaxBin))
+               dPredNorm2 -= (double)d.pred[ch][ctLen] * d.pred[ch][ctLen];   // outside the scan range: out of |p| too
+            else if (bin > 0)
             {
                double o = obs((int)bin);
                dDot += d.pred[ch][ctLen] * o;
@@ -662,7 +694,9 @@ double CometIntensityStore::Score(const Decoded& d,
             if (bModloss)
             {
                bin = uiBinnedIonMasses[ctCharge][ctIonSeries][ctLen][s_iNlSlot + 1];
-               if (bin > 0)
+               if (bin > 0 && ((int)bin < iMinBin || (int)bin > iMaxBin))
+                  dPredNorm2 -= (double)d.pred[chMl][ctLen] * d.pred[chMl][ctLen];
+               else if (bin > 0)
                {
                   double o = obs((int)bin);
                   dDot += d.pred[chMl][ctLen] * o;
@@ -677,9 +711,9 @@ double CometIntensityStore::Score(const Decoded& d,
       }
    }
 
-   if (dObsNorm2 <= 0.0)
+   if (dObsNorm2 <= 0.0 || dPredNorm2 <= 1e-12)
       return 0.0;
-   double dNorm = std::sqrt(d.dPredNorm2 * dObsNorm2);
+   double dNorm = std::sqrt(dPredNorm2 * dObsNorm2);
    double dCos = dDot / dNorm;
    if (dCos > 1.0)
       dCos = 1.0;

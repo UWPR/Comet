@@ -24,6 +24,10 @@ Spectrum::Spectrum(){
   //cout<<"in Spectrum constructor!"<<endl;
 
   rTime=0;
+
+  scanWinLower=0;
+
+  scanWinUpper=0;
   charge=0;
   positiveScan = true;
   scanNumber=0;
@@ -82,6 +86,10 @@ Spectrum::Spectrum(const Spectrum& s){
   unsigned int i;
 
   rTime = s.rTime;
+
+  scanWinLower=s.scanWinLower;
+
+  scanWinUpper=s.scanWinUpper;
   charge = s.charge;
   positiveScan = s.positiveScan;
   scanNumber = s.scanNumber;
@@ -164,6 +172,8 @@ Spectrum& Spectrum::operator=(const Spectrum& s){
     vZ = new vector<ZState>(*s.vZ);
     userParams = new vector<MSUserParam>(*s.userParams);
     rTime = s.rTime;
+    scanWinLower=s.scanWinLower;
+    scanWinUpper=s.scanWinUpper;
     charge = s.charge;
     positiveScan = s.positiveScan;
     scanNumber = s.scanNumber;
@@ -351,6 +361,8 @@ void Spectrum::clear(){
 	scanNumber = 0;
   scanNumber2 = 0;
 	rTime = 0;
+	scanWinLower=0;
+	scanWinUpper=0;
 	charge = 0;
     positiveScan = true;
     msLevel = 0;

@@ -51,6 +51,20 @@ float **CometPreprocess::ppfSpScoreData;
 // dMassCutoff) can never drift apart independently.
 static const double FASTXCORR_ZERO_BOUND_CUSHION = 50.0;
 
+// Scan window for the predicted-intensity cosine (intensity_score_scan_window): the file's
+// acquisition range when it is plausible (0 < low < high < 1e5), else the observed extremes.
+static void SetScanWindow(Query* pScoring, double dLow, double dHigh, double dObsLow, double dObsHigh)
+{
+   if (!(dLow > 0.0 && dHigh > dLow && dHigh < 1.0e5))
+   {
+      dLow = dObsLow;
+      dHigh = dObsHigh;
+   }
+   pScoring->_spectrumInfoInternal.dScanWindowLow = dLow;
+   pScoring->_spectrumInfoInternal.dScanWindowHigh = dHigh;
+}
+
+
 // Shared by PreprocessSingleSpectrumCore() (RTS) and FusedSearchSpectrum() (batch): the
 // highest bin MakeCorrData()/the xcorr-building loop can read or write, given a spectrum
 // whose highest accepted peak may be up to FASTXCORR_ZERO_BOUND_CUSHION Da past
@@ -1316,6 +1330,9 @@ bool CometPreprocess::Preprocess(struct Query *pScoring,
    else
       pScoring->_spectrumInfoInternal.szNativeID[0]='\0';
 
+   // scan window: the acquisition range when the file carries one, else the observed extremes
+   SetScanWindow(pScoring, mstSpectrum.getScanWindowLower(), mstSpectrum.getScanWindowUpper(), pPre.dLowestMz, pPre.dHighestMz);
+
    // Create data for correlation analysis.
    // pdTmpRawData intensities are normalized to 100; pdTmpCorrelationData is windowed
    MakeCorrData(pdTmpRawData, pdTmpCorrelationData, pPre.iHighestIon, pPre.dHighestIntensity);
@@ -1712,6 +1729,18 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
    pScoring->_spectrumInfoInternal.iScanNumber = 0;
    pScoring->_spectrumInfoInternal.fRTime = 0.0;
    pScoring->_spectrumInfoInternal.szNativeID[0] = '\0';
+   // no acquisition range on this path: use the observed extremes of the caller's peak list
+   pScoring->_spectrumInfoInternal.dScanWindowLow = 0.0;
+   pScoring->_spectrumInfoInternal.dScanWindowHigh = 0.0;
+   for (int i = 0; i < iNumPeaks; ++i)
+   {
+      if (pdMass[i] <= 0.0)
+         continue;
+      if (pScoring->_spectrumInfoInternal.dScanWindowLow == 0.0 || pdMass[i] < pScoring->_spectrumInfoInternal.dScanWindowLow)
+         pScoring->_spectrumInfoInternal.dScanWindowLow = pdMass[i];
+      if (pdMass[i] > pScoring->_spectrumInfoInternal.dScanWindowHigh)
+         pScoring->_spectrumInfoInternal.dScanWindowHigh = pdMass[i];
+   }
 
    if (iPrecursorCharge == 1)
       pScoring->_spectrumInfoInternal.usiMaxFragCharge = 1;
@@ -2696,6 +2725,8 @@ bool CometPreprocess::PreprocessSpectrum(Spectrum &spec,
             pScoring->_spectrumInfoInternal.iScanNumber = iScanNumber;
             pScoring->_spectrumInfoInternal.fRTime = (float)(60.0 * spec.getRTime());  // convert from minutes to seconds
             pScoring->_spectrumInfoInternal.szNativeID[0] = '\0';
+            SetScanWindow(pScoring, spec.getScanWindowLower(), spec.getScanWindowUpper(),
+                          spec.size() ? spec.at(0).mz : 0.0, spec.size() ? spec.at(spec.size() - 1).mz : 0.0);
 
             if (iPrecursorCharge == 1)
                pScoring->_spectrumInfoInternal.usiMaxFragCharge = 1;
@@ -2946,6 +2977,8 @@ bool CometPreprocess::LoadIons(struct Query *pScoring,
 
    pPre->iHighestIon = 0;
    pPre->dHighestIntensity = 0.0;
+   pPre->dLowestMz = 0.0;
+   pPre->dHighestMz = 0.0;
 
    // read peaks in reverse order as they're possibly sorted in ascending order by
    // intensity and vfRawFragmentPeakMass needs most intense peaks
@@ -2953,6 +2986,11 @@ bool CometPreprocess::LoadIons(struct Query *pScoring,
    {
       dIon = pSpec->at(i).mz;
       dIntensity = pSpec->at(i).intensity;
+
+      if (pPre->dLowestMz == 0.0 || dIon < pPre->dLowestMz)
+         pPre->dLowestMz = dIon;
+      if (dIon > pPre->dHighestMz)
+         pPre->dHighestMz = dIon;
 
       pScoring->_spectrumInfoInternal.dTotalIntensity += dIntensity;
 
@@ -3654,6 +3692,8 @@ void CometPreprocess::FusedSearchSpectrum(Spectrum spec,
             pScoring->_spectrumInfoInternal.iScanNumber = iScanNumber;
             pScoring->_spectrumInfoInternal.fRTime = (float)(60.0 * spec.getRTime());
             pScoring->_spectrumInfoInternal.szNativeID[0] = '\0';
+            SetScanWindow(pScoring, spec.getScanWindowLower(), spec.getScanWindowUpper(),
+                          spec.size() ? spec.at(0).mz : 0.0, spec.size() ? spec.at(spec.size() - 1).mz : 0.0);
 
             if (iPrecursorCharge == 1)
                pScoring->_spectrumInfoInternal.usiMaxFragCharge = 1;

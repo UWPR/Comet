@@ -579,6 +579,28 @@ bool CometSearchManager::InitializeStaticParams()
    // m0 of the matched-count-shrunk cosine (Phase 3j); <= 0 turns the shrinkage off.
    GetParamValue("intensity_score_m0", g_staticParams.options.dIntensityScoreM0);
 
+   // Low-m/z floor on the predicted ladder (Phase 3q); <= 0 = off.
+   GetParamValue("intensity_score_min_mz", g_staticParams.options.dIntensityScoreMinMz);
+   if (g_staticParams.options.dIntensityScoreMinMz < 0.0)
+      g_staticParams.options.dIntensityScoreMinMz = 0.0;
+   GetParamValue("intensity_score_max_mz", g_staticParams.options.dIntensityScoreMaxMz);
+   if (g_staticParams.options.dIntensityScoreMaxMz < 0.0)
+      g_staticParams.options.dIntensityScoreMaxMz = 0.0;
+   GetParamValue("intensity_hybrid_weight", g_staticParams.options.dIntensityHybridWeight);
+   if (GetParamValue("intensity_score_scan_window", iIntData))
+      g_staticParams.options.iIntensityScoreScanWindow = (iIntData != 0) ? 1 : 0;
+
+   // Size of the intensity_score_m e-value histogram (Phase 3p); 0 = off.
+   if (GetParamValue("intensity_evalue_decoys", iIntData))
+   {
+      if (iIntData < 0 || iIntData > EXPECT_DECOY_SIZE)
+      {
+         logout(" Warning - intensity_evalue_decoys must be 0 (off) to " + std::to_string(EXPECT_DECOY_SIZE) + "; using 0.\n");
+         iIntData = 0;
+      }
+      g_staticParams.options.iIntensityEvalueDecoys = iIntData;
+   }
+
    GetParamValue("peff_format", g_staticParams.peffInfo.iPeffSearch);
 
    GetParamValue("mass_offsets", g_staticParams.vectorMassOffsets);

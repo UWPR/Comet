@@ -160,10 +160,13 @@ void mzpSAXMzxmlHandler::startElement(const XML_Char *el, const XML_Char **attr)
       spec->setCompensationVoltage(atof(getAttrValue("CompensationVoltage", attr)));
       s=getAttrValue("filterLine", attr);
       spec->setFilterLine(&s[0]);
-      spec->setHighMZ(atof(getAttrValue("highMz", attr)));
-      spec->setLowMZ(atof(getAttrValue("lowMz", attr)));
-      if(spec->getHighMZ()==0) spec->setHighMZ(atof(getAttrValue("endMz", attr)));
-      if(spec->getLowMZ()==0) spec->setLowMZ(atof(getAttrValue("startMz", attr)));
+      // Prefer the acquisition range (startMz/endMz) over the observed extremes (lowMz/highMz)
+      // so the scan window means the same thing as the mzML handler's "scan window limit"
+      // cvParams: the m/z range the instrument could have recorded. Falls back to lowMz/highMz.
+      spec->setHighMZ(atof(getAttrValue("endMz", attr)));
+      spec->setLowMZ(atof(getAttrValue("startMz", attr)));
+      if(spec->getHighMZ()==0) spec->setHighMZ(atof(getAttrValue("highMz", attr)));
+      if(spec->getLowMZ()==0) spec->setLowMZ(atof(getAttrValue("lowMz", attr)));
       spec->setTotalIonCurrent(atof(getAttrValue("totIonCurrent",attr)));
       m_peaksCount = atoi(getAttrValue("peaksCount", attr));
       spec->setPeaksCount(m_peaksCount);

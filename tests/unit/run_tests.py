@@ -3325,6 +3325,173 @@ def test_t41_primary_score_switch(comet_exe):
 
 
 # ---------------------------------------------------------------------------
+# T43 -- intensity_evalue_decoys (docs/20260903_IntensityScore_design.md Phase 3p): the
+# per-spectrum e-value of intensity_score_m, from a histogram of the real candidates topped
+# up with flat-pattern synthetic decoys. Off by default (output byte-identical); on, it adds
+# an `intensity_evalue` column after inten_deff and nothing else changes.
+# ---------------------------------------------------------------------------
+
+@register("t43_intensity_evalue")
+def test_t43_intensity_evalue(comet_exe):
+    """T43: intensity_evalue_decoys = 0 leaves the output unchanged; = N adds an
+    intensity_evalue column (finite, in (0, 999]) right after inten_deff with every other
+    column identical; a better score never gets a worse e-value across N; it needs an
+    intensity file, and an out-of-range value warns and turns it off."""
+    failures = []
+    built = _t39_build_idx(comet_exe, failures)
+    if built is None:
+        return failures
+    idx, ms2, txt, fmt = built
+    good = DATA_DIR / "t43.carafe_inten"
+    try:
+        peaks = [(inten.peak_code(inten.CH_B, pos), q) for pos, q in zip(range(2, 9), (240, 200, 160, 120, 80, 40, 20))] \
+                + [(inten.peak_code(inten.CH_Y, pos), 150) for pos in range(2, 7)]
+        _t39_write_inten(good, idx, [((0, 0, -1, -1), peaks), ((0, -1, -1, -1), [])])
+        results = {}
+        for n in (0, 500, 3000):
+            rc, out, hdr, rows = _t41_search_params(comet_exe, idx, ms2, txt, fmt, good, 7,
+                                                    extra=f"intensity_evalue_decoys = {n}\n")
+            check(rc == 0, f"intensity_evalue_decoys={n}: search failed (rc={rc}):\n{out[-800:]}", failures)
+            if hdr and rows and len(rows) == 1:
+                results[n] = (hdr, rows[0])
+            else:
+                check(False, f"intensity_evalue_decoys={n}: no/unexpected output {rows}", failures)
+        if len(results) == 3:
+            h0, r0 = results[0]
+            check("intensity_evalue" not in h0, "intensity_evalue column present with the feature off", failures)
+            for n in (500, 3000):
+                h, r = results[n]
+                check("intensity_evalue" in h and h.index("intensity_evalue") == h.index("inten_deff") + 1,
+                      f"N={n}: intensity_evalue must follow inten_deff, header {h}", failures)
+                if "intensity_evalue" not in h:
+                    continue
+                e = float(r[h.index("intensity_evalue")])
+                check(0.0 < e <= 999.0, f"N={n}: intensity_evalue {e} out of (0, 999]", failures)
+                keep = [c for c in h if c != "intensity_evalue"]
+                check(keep == h0, f"N={n}: other columns changed: {keep} vs {h0}", failures)
+                check([r[h.index(c)] for c in keep] == [r0[h0.index(c)] for c in h0],
+                      f"N={n}: other column values changed", failures)
+                check(float(r[h.index("intensity_score_m")]) > 0, f"N={n}: fixture scores 0", failures)
+
+        # --- refusals / clamping ---
+        rc, out, _h, _r = _t41_search_params(comet_exe, idx, ms2, txt, fmt, None, 0,
+                                             extra="intensity_evalue_decoys = 3000\n")
+        check(rc != 0 and "intensity_evalue_decoys > 0 requires predicted_intensity_file" in out,
+              f"intensity_evalue_decoys without a file must be refused, got rc={rc}:\n{out[-500:]}", failures)
+        rc, out, hdr, rows = _t41_search_params(comet_exe, idx, ms2, txt, fmt, good, 7,
+                                                extra="intensity_evalue_decoys = 99999\n")
+        check(rc == 0 and "intensity_evalue_decoys must be 0" in out and hdr is not None and "intensity_evalue" not in hdr,
+              f"out-of-range intensity_evalue_decoys must warn and turn off, got rc={rc}:\n{out[-500:]}", failures)
+    finally:
+        good.unlink(missing_ok=True)
+        idx.unlink(missing_ok=True)
+    return failures
+
+
+# ---------------------------------------------------------------------------
+# T44 -- scan-window restriction of the intensity score (design doc Phase 3q): predicted ladder
+# slots whose fragment m/z the instrument could not have recorded leave the cosine (dot, |o|,
+# |p| and the matched count m). Fixed knobs intensity_score_min_mz / _max_mz, and the
+# per-spectrum form intensity_score_scan_window = 1 (the scan's acquisition range; for an .ms2
+# fixture, which carries none, the observed extremes). Oracle recomputed from first principles.
+# ---------------------------------------------------------------------------
+
+T44_RESIDUES = {"A": 71.03711, "C": 103.00919, "D": 115.02694, "S": 87.03203 + 79.966331, "E": 129.04259,
+                "F": 147.06841, "G": 57.02146, "H": 137.05891, "I": 113.08406, "K": 128.09496}
+T44_NL = 97.976896
+
+
+def _t44_fragment_mz():
+    """(channel, ladderPos) -> singly charged fragment m/z of the T25 fixture ACDS[+79.966331]EFGHIK,
+    unshifted b/y and the NL-shifted (-97.976896) channels."""
+    seq = "ACDSEFGHIK"; proton = 1.00727646688; h2o = 18.0105646863
+    out = {}
+    acc = 0.0
+    for i, a in enumerate(seq[:-1]):
+        acc += T44_RESIDUES[a]; out[(inten.CH_B, i)] = acc + proton; out[(inten.CH_B_ML, i)] = acc - T44_NL + proton
+    acc = h2o
+    for i, a in enumerate(reversed(seq[1:])):
+        acc += T44_RESIDUES[a]; out[(inten.CH_Y, i)] = acc + proton; out[(inten.CH_Y_ML, i)] = acc - T44_NL + proton
+    return out
+
+
+def _t44_expected(peaks, lo, hi, m0=5.0):
+    """Cosine and shrunk cosine over the fixture ladder restricted to the bins [BIN(lo), BIN(hi)]
+    (BIN as Comet: int(mz / 0.02 + 1.0) for the fixture's 0.02 / 0.0 binning), modloss slots
+    included as in _t40_expected_cosine(with_modloss=True)."""
+    import math
+    b = lambda mz: int(mz / 0.02 + 1.0)
+    lo_b = b(lo) if lo > 0 else 0; hi_b = b(hi) if hi > 0 else 1 << 30
+    mzs = _t44_fragment_mz()
+    pred = {inten.decode_peak_code(c): q / 255.0 for c, q in peaks if inten.decode_peak_code(c)[0] < inten.CH_B2}
+    positions = list(T40_LADDER_POSITIONS[0]) + list(T40_LADDER_POSITIONS[1])
+    inwin = lambda key: lo_b <= b(mzs[key]) <= hi_b
+    dot = onorm2 = 0.0; m = 0
+    for key in positions:
+        if not inwin(key):
+            continue
+        o = math.sqrt(T40_OBSERVED.get(key, 0.0)); p = pred.get(key, 0.0)
+        dot += p * o; onorm2 += o * o; m += 1 if o > 0 else 0
+    pnorm2 = sum(v * v for key, v in pred.items() if inwin(key))
+    if pnorm2 <= 0 or onorm2 <= 0 or dot <= 0:
+        return 0.0, 0.0
+    cos = round(dot / math.sqrt(pnorm2 * onorm2), 4)
+    return cos, round(cos * m / (m + m0), 4)
+
+
+@register("t44_intensity_scan_window")
+def test_t44_intensity_scan_window(comet_exe):
+    """T44: intensity_score_min_mz = 400 drops the fixture's sub-400 ladder slots (b1-b3, y1-y3,
+    NL-shifted b4) and the reported intensity_score / intensity_score_m equal the oracle; the
+    same with a ceiling that cuts the top of the ladder; intensity_score_scan_window = 1 on the
+    .ms2 fixture (no acquisition range -> observed extremes) equals the oracle over the observed
+    m/z range; the default (no window) still equals the unrestricted oracle; xcorr/e-value are
+    untouched by any of it."""
+    failures = []
+    built = _t39_build_idx(comet_exe, failures)
+    if built is None:
+        return failures
+    idx, ms2, txt, fmt = built
+    good = DATA_DIR / "t44.carafe_inten"
+    try:
+        # a record covering b3-b9 / y3-y9 (ladder positions 2-8) with a predicted-but-absent b2 (pos 1)
+        peaks = [(inten.peak_code(inten.CH_B, 1), 255)] \
+                + [(inten.peak_code(inten.CH_B, pos), q) for pos, q in zip(range(2, 9), (240, 200, 160, 120, 80, 40, 20))] \
+                + [(inten.peak_code(inten.CH_Y, pos), 150) for pos in range(2, 9)]
+        _t39_write_inten(good, idx, [((0, 0, -1, -1), peaks), ((0, -1, -1, -1), [])])
+        obs = [float(l.split()[0]) for l in ms2.read_text().splitlines() if l and l[0].isdigit()]
+        lo_obs, hi_obs = min(obs), max(obs)
+        cases = [("default", "", (0.0, 0.0)),
+                 ("min_mz 400", "intensity_score_min_mz = 400.0\n", (400.0, 0.0)),
+                 ("window 400-900", "intensity_score_min_mz = 400.0\nintensity_score_max_mz = 900.0\n", (400.0, 900.0)),
+                 ("scan window (observed extremes)", "intensity_score_scan_window = 1\n", (lo_obs, hi_obs))]
+        base = None
+        for name, extra, (lo, hi) in cases:
+            rc, out, hdr, rows = _t41_search_params(comet_exe, idx, ms2, txt, fmt, good, 0, extra=extra)
+            check(rc == 0 and hdr is not None and rows is not None and len(rows) == 1,
+                  f"{name}: search failed or no row (rc={rc}):\n{out[-600:]}", failures)
+            if not (hdr and rows and len(rows) == 1):
+                continue
+            r = rows[0]
+            got = float(r[hdr.index("intensity_score")]); gotm = float(r[hdr.index("intensity_score_m")])
+            want, wantm = _t44_expected(peaks, lo, hi)
+            check(abs(got - want) <= 1e-4, f"{name}: intensity_score {got} != oracle {want}", failures)
+            check(abs(gotm - wantm) <= 1e-4, f"{name}: intensity_score_m {gotm} != oracle {wantm}", failures)
+            check(want > 0, f"{name}: oracle cosine is 0 -- fixture/window mismatch", failures)
+            if base is None:
+                base = (r[hdr.index("xcorr")], r[hdr.index("e-value")], got)
+            else:
+                check(r[hdr.index("xcorr")] == base[0] and r[hdr.index("e-value")] == base[1],
+                      f"{name}: xcorr/e-value changed ({r[hdr.index('xcorr')]}, {r[hdr.index('e-value')]}) vs default {base[:2]}", failures)
+                if name != "scan window (observed extremes)":
+                    check(got != base[2], f"{name}: the window must change the cosine on this fixture", failures)
+    finally:
+        good.unlink(missing_ok=True)
+        idx.unlink(missing_ok=True)
+    return failures
+
+
+# ---------------------------------------------------------------------------
 # T42 -- xcorr_norm_mode (docs/20260903_IntensityScore_design.md Phase 3e): MakeCorrData()'s
 # window construction made selectable for xcorr itself. Mode 1 with N = 10 is the classic
 # construction and must reproduce the default xcorr (and e-value) exactly; the fixed-window
