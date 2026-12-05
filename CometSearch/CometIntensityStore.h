@@ -32,8 +32,8 @@
 // g_dbIndexVariants for PI_DB) so score-time lookup is O(1) by variant index, and computes
 // the cosine between a candidate's predicted fragment intensities and the observed spectrum
 // (Query::ppfSparseSpScoreData, binned sqrt intensities normalized to 100) over the
-// candidate's b/y (and, when active, neutral-loss-shifted) ladder at fragment charges 1 and
-// 2. Channels whose charge exceeds the spectrum's usiMaxFragCharge are excluded from both
+// candidate's b/y (and, when active, neutral-loss-shifted) ladder at fragment charges 1 to
+// 3. Channels whose charge exceeds the spectrum's usiMaxFragCharge are excluded from both
 // the dot product and |p| -- for a 2+ precursor (usiMaxFragCharge 1) the z2 predictions are
 // ignored entirely, exactly as XCorr never scores z2 fragments there.
 //
@@ -61,7 +61,10 @@ public:
    // its CHANNEL_NAMES order). The file's Channels header lists "code=name" pairs for the
    // subset it carries; codes are fixed per name.
    enum Channel { CH_B = 0, CH_Y = 1, CH_B_ML = 2, CH_Y_ML = 3,
-                  CH_B2 = 4, CH_Y2 = 5, CH_B2_ML = 6, CH_Y2_ML = 7, NUM_CH = 8 };
+                  CH_B2 = 4, CH_Y2 = 5, CH_B2_ML = 6, CH_Y2_ML = 7,
+                  CH_B3 = 8, CH_Y3 = 9, CH_B3_ML = 10, CH_Y3_ML = 11, NUM_CH = 12 };
+   // Channels 8-11 are the triply-charged fragments (Phase 3r, Prosit via tools/koina_predict.py
+   // --z3; Carafe predicts z1/z2 only); scored when the spectrum's usiMaxFragCharge >= 3.
 
    // A variant's predicted ladder, decoded once per candidate: sqrt(rel) = q/255 per
    // (channel, ladderPos), zero where nothing was predicted; z2 channels are dropped when
@@ -137,6 +140,8 @@ public:
          return WEIGHT_FLOOR;
       if (ctCharge == 2)
          ch += CH_B2;
+      else if (ctCharge == 3)
+         ch += CH_B3;
       else if (ctCharge != 1)
          return WEIGHT_FLOOR;
       if (iSlot != 0)

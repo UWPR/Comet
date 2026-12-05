@@ -141,15 +141,19 @@ PEAK_SIZE = struct.calcsize(PEAK_FMT)      # 3
 
 # Channel code -> name; the code is FIXED per name (a file lists the subset it carries).
 CHANNEL_NAMES = ("b_z1", "y_z1", "b_modloss_z1", "y_modloss_z1",
-                 "b_z2", "y_z2", "b_modloss_z2", "y_modloss_z2")
-CH_B, CH_Y, CH_B_ML, CH_Y_ML, CH_B2, CH_Y2, CH_B2_ML, CH_Y2_ML = range(8)
+                 "b_z2", "y_z2", "b_modloss_z2", "y_modloss_z2",
+                 "b_z3", "y_z3", "b_modloss_z3", "y_modloss_z3")
+(CH_B, CH_Y, CH_B_ML, CH_Y_ML, CH_B2, CH_Y2, CH_B2_ML, CH_Y2_ML,
+ CH_B3, CH_Y3, CH_B3_ML, CH_Y3_ML) = range(12)
 # index of each channel code's value within a fi_mask.CHANNELS-order 8-tuple
-# (b_z1, b_z2, y_z1, y_z2, b_modloss_z1, b_modloss_z2, y_modloss_z1, y_modloss_z2)
-ROW8_INDEX = {CH_B: 0, CH_B2: 1, CH_Y: 2, CH_Y2: 3, CH_B_ML: 4, CH_B2_ML: 5, CH_Y_ML: 6, CH_Y2_ML: 7}
-Y_CHANNELS = (CH_Y, CH_Y_ML, CH_Y2, CH_Y2_ML)
+# (b_z1, b_z2, y_z1, y_z2, b_modloss_z1, b_modloss_z2, y_modloss_z1, y_modloss_z2), extended
+# by the v3 store's appended (b_z3, y_z3, b_modloss_z3, y_modloss_z3) at indices 8-11
+ROW8_INDEX = {CH_B: 0, CH_B2: 1, CH_Y: 2, CH_Y2: 3, CH_B_ML: 4, CH_B2_ML: 5, CH_Y_ML: 6, CH_Y2_ML: 7,
+              CH_B3: 8, CH_Y3: 9, CH_B3_ML: 10, CH_Y3_ML: 11}
+Y_CHANNELS = (CH_Y, CH_Y_ML, CH_Y2, CH_Y2_ML, CH_Y3, CH_Y3_ML)
 
 
-def channels_present(has_modloss, has_z2):
+def channels_present(has_modloss, has_z2, has_z3=False):
     """The channel codes a file built under these settings can contain, in code order."""
     codes = [CH_B, CH_Y]
     if has_modloss:
@@ -158,6 +162,10 @@ def channels_present(has_modloss, has_z2):
         codes += [CH_B2, CH_Y2]
         if has_modloss:
             codes += [CH_B2_ML, CH_Y2_ML]
+    if has_z3:
+        codes += [CH_B3, CH_Y3]
+        if has_modloss:
+            codes += [CH_B3_ML, CH_Y3_ML]
     return sorted(codes)
 
 
@@ -207,7 +215,7 @@ def dequantize_sqrt(q):
 
 def compute_variant_intensity(rows8_per_charge, nAA, base8_per_charge, base4_per_charge,
                               min_relative_intensity, max_peaks, has_modloss, is_modified,
-                              has_z2=True):
+                              has_z2=True, has_z3=False):
     """rows8_per_charge: one list of (nAA-1) 8-tuples in fi_mask.CHANNELS order (b_z1, b_z2,
     y_z1, y_z2, b_modloss_z1, b_modloss_z2, y_modloss_z1, y_modloss_z2) per predicted-charge
     row sharing this variant (CpsReader.read_row8() output); base8/base4 likewise per
@@ -222,8 +230,8 @@ def compute_variant_intensity(rows8_per_charge, nAA, base8_per_charge, base4_per
     for rows8 in rows8_per_charge:
         if len(rows8) != n_pos:
             raise ValueError(f"nAA={nAA} implies {n_pos} rows, got {len(rows8)}")
-        if rows8 and len(rows8[0]) != 8:
-            raise ValueError(f"expected 8-channel rows (CpsReader.read_row8), got {len(rows8[0])}")
+        if rows8 and len(rows8[0]) != (12 if has_z3 else 8):
+            raise ValueError(f"expected {12 if has_z3 else 8}-channel rows (CpsReader.read_row8/read_row12), got {len(rows8[0])}")
     if max_peaks < 0 or max_peaks > MAX_PEAKS_LIMIT:
         raise ValueError(f"max_peaks must be in [0, {MAX_PEAKS_LIMIT}], got {max_peaks}")
 
@@ -236,7 +244,7 @@ def compute_variant_intensity(rows8_per_charge, nAA, base8_per_charge, base4_per
     if base_peak <= 0.0:
         return []
     inv_base = 1.0 / base_peak
-    codes = channels_present(has_modloss and is_modified, has_z2)
+    codes = channels_present(has_modloss and is_modified, has_z2, has_z3)
 
     candidates = []   # (rel, code)
     for r, row in enumerate(merged):
@@ -342,7 +350,8 @@ def process_range(job):
      min_rel, max_peaks, has_modloss, row_charges, per_charge) = job
 
     reader = carafe_cps.CpsReader(cps_path)
-    has_z2 = reader.channels == carafe_cps.CHANNELS_V2
+    has_z2 = reader.channels in (carafe_cps.CHANNELS_V2, carafe_cps.CHANNELS_V3)
+    has_z3 = reader.channels == carafe_cps.CHANNELS_V3
     keyed = []   # ((key, charge), packed)
     n_peaks = 0
     for key, row_indices in cfm.iter_vmap_groups(vmap_path, data_start, byte_start, byte_end):
@@ -361,14 +370,14 @@ def process_range(job):
         for charge, ris in groups:
             rows8_pc, b8s, b4s, nAA_seen = [], [], [], None
             for ri in ris:
-                nAA, b8, b4, rows8 = reader.read_row8(ri)
+                nAA, b8, b4, rows8 = reader.read_row12(ri) if has_z3 else reader.read_row8(ri)
                 nAA_seen = nAA
                 rows8_pc.append(rows8)
                 b8s.append(b8)
                 b4s.append(b4)
             peaks = compute_variant_intensity(rows8_pc, nAA_seen, b8s, b4s, min_rel, max_peaks,
                                               has_modloss=has_modloss, is_modified=(key[1] != -1),
-                                              has_z2=has_z2)
+                                              has_z2=has_z2, has_z3=has_z3)
             n_peaks += len(peaks)
             keyed.append(((key, charge), pack_entry(key, peaks, charge)))
     reader.close()
@@ -381,11 +390,11 @@ def process_range(job):
 # ---------------------------------------------------------------------------
 
 def header_lines(fingerprint, num_raw_peptides, idx_path, cps_path, var_mod_config,
-                 general_mode, min_rel, max_peaks, has_z2=True, per_charge=False):
+                 general_mode, min_rel, max_peaks, has_z2=True, per_charge=False, has_z3=False):
     if var_mod_config is None:
         raise ValueError("var_mod_config is required -- the variant map has no "
                          "'# VarModConfig:' line; rebuild the export with a current comet.exe -x")
-    channels = channels_header_value(channels_present(not general_mode, has_z2))
+    channels = channels_header_value(channels_present(not general_mode, has_z2, has_z3))
     return [
         f"SourceIdxFingerprint: {fingerprint}",
         f"SourceIdxNumRawPeptides: {num_raw_peptides}",
@@ -567,7 +576,8 @@ def main(argv=None):
     reader = carafe_cps.CpsReader(args.cps_file)
     store_rows = reader.row_count
     store_mode = reader.header.get("Mode", "phospho")
-    store_has_z2 = reader.channels == carafe_cps.CHANNELS_V2
+    store_has_z2 = reader.channels in (carafe_cps.CHANNELS_V2, carafe_cps.CHANNELS_V3)
+    store_has_z3 = reader.channels == carafe_cps.CHANNELS_V3
     store_version = reader.version
     if args.verify_out_tsv:
         reader.verify_source(args.verify_out_tsv)
@@ -595,7 +605,7 @@ def main(argv=None):
                      has_modloss, row_charges, args.per_charge))
 
     print(f"{len(jobs)} ranges, {args.workers} workers, has_modloss={has_modloss}, "
-          f"z2={store_has_z2} (store v{store_version}), per_charge={args.per_charge}, "
+          f"z2={store_has_z2} z3={store_has_z3} (store v{store_version}), per_charge={args.per_charge}, "
           f"min_rel={args.min_relative_intensity}, max_peaks={args.max_peaks}",
           file=sys.stderr)
 
@@ -624,7 +634,7 @@ def main(argv=None):
     hdr = header_lines(fingerprint, num_raw_peptides, args.idx_file, args.cps_file,
                        var_mod_config, general_mode=not has_modloss,
                        min_rel=args.min_relative_intensity, max_peaks=args.max_peaks,
-                       has_z2=store_has_z2, per_charge=args.per_charge)
+                       has_z2=store_has_z2, per_charge=args.per_charge, has_z3=store_has_z3)
     write_inten_file(args.out_inten_file, hdr, total, merge_sorted_runs(blobs))
 
     n_verified, n_peaks_verified = verify_written_inten_sorted(args.out_inten_file)

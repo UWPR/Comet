@@ -75,8 +75,11 @@ import carafe_ms2_to_fi_mask as fi_mask  # noqa: E402
 
 CPS_MAGIC = b"Comet Carafe CPS v1\n"       # 4 channels per position (b_z1, y_z1, b_ml_z1, y_ml_z1)
 CPS_MAGIC_V2 = b"Comet Carafe CPS v2\n"    # 8 channels per position (fi_mask.CHANNELS order)
+CPS_MAGIC_V3 = b"Comet Carafe CPS v3\n"    # 12 channels: the 8 of v2 + (b_z3, y_z3, b_modloss_z3, y_modloss_z3)
 CHANNELS_V1 = 4
 CHANNELS_V2 = 8
+CHANNELS_V3 = 12
+MAGIC_BY_CHANNELS = {CHANNELS_V1: CPS_MAGIC, CHANNELS_V2: CPS_MAGIC_V2, CHANNELS_V3: CPS_MAGIC_V3}
 # indices of the 4 v1 channels within an 8-channel (fi_mask.CHANNELS-order) row
 V1_FROM_V2 = (0, 2, 4, 6)
 QUANT_PARAMS = {"u8": ("B", 255), "u16": ("H", 65535)}
@@ -134,8 +137,8 @@ class CpsWriter:
     def __init__(self, path, source_rows, source_head_crc, quant, mode, channels=CHANNELS_V1):
         if quant not in QUANT_PARAMS:
             raise ValueError(f"quant must be one of {sorted(QUANT_PARAMS)}, got {quant!r}")
-        if channels not in (CHANNELS_V1, CHANNELS_V2):
-            raise ValueError(f"channels must be {CHANNELS_V1} (v1) or {CHANNELS_V2} (v2), got {channels}")
+        if channels not in MAGIC_BY_CHANNELS:
+            raise ValueError(f"channels must be one of {sorted(MAGIC_BY_CHANNELS)}, got {channels}")
         self.channels = channels
         self.path = str(path)
         self.tmp_path = self.path + ".payload.tmp"
@@ -184,12 +187,12 @@ class CpsWriter:
                 f"wrote {n} rows but header says SourceOutTsvRows={self.source_rows} -- "
                 f"refusing to finalize a store that silently disagrees with its own header")
         header = (
-            (CPS_MAGIC_V2 if self.channels == CHANNELS_V2 else CPS_MAGIC)
+            MAGIC_BY_CHANNELS[self.channels]
             + f"SourceOutTsvRows: {self.source_rows}\n".encode("ascii")
             + f"SourceOutTsvHeadCRC32: {self.source_head_crc}\n".encode("ascii")
             + f"Quant: {self.quant}\n".encode("ascii")
             + f"Mode: {self.mode}\n".encode("ascii")
-            + (f"Channels: {self.channels}\n".encode("ascii") if self.channels == CHANNELS_V2 else b"")
+            + (f"Channels: {self.channels}\n".encode("ascii") if self.channels != CHANNELS_V1 else b"")
             + b"\n"
         )
         payload_base = len(header) + 8 + 8 * n
@@ -214,9 +217,9 @@ class CpsReader:
         self.path = str(path)
         self._f = open(self.path, "rb")
         magic = self._f.readline()
-        if magic not in (CPS_MAGIC, CPS_MAGIC_V2):
-            raise ValueError(f"{path!r}: not a {CPS_MAGIC!r}/{CPS_MAGIC_V2!r} store (got {magic!r})")
-        self.version = 2 if magic == CPS_MAGIC_V2 else 1
+        if magic not in (CPS_MAGIC, CPS_MAGIC_V2, CPS_MAGIC_V3):
+            raise ValueError(f"{path!r}: not a {CPS_MAGIC!r}/{CPS_MAGIC_V2!r}/{CPS_MAGIC_V3!r} store (got {magic!r})")
+        self.version = {CPS_MAGIC: 1, CPS_MAGIC_V2: 2, CPS_MAGIC_V3: 3}[magic]
         self.header = {}
         while True:
             line = self._f.readline()
@@ -235,8 +238,7 @@ class CpsReader:
         self._qchar, self.qmax = QUANT_PARAMS[self.quant]
         self._qsize = struct.calcsize(self._qchar)
         self.channels = int(self.header.get("Channels", CHANNELS_V1))
-        if (self.version == 1 and self.channels != CHANNELS_V1) or \
-           (self.version == 2 and self.channels != CHANNELS_V2):
+        if self.channels != {1: CHANNELS_V1, 2: CHANNELS_V2, 3: CHANNELS_V3}[self.version]:
             raise ValueError(f"{path!r}: v{self.version} store declares Channels={self.channels}")
         self._offsets = array.array("Q")
         self._offsets.frombytes(self._f.read(8 * self.row_count))
@@ -278,7 +280,7 @@ class CpsReader:
         DEQUANTIZED floats (b_z1, y_z1, b_modloss_z1, y_modloss_z1) -- the v1 view, served
         identically from a v1 or a v2 store (mask consumers never see the difference)."""
         nAA, base8, base4, rows = self._read_rows(row_index)
-        if self.channels == CHANNELS_V2:
+        if self.channels != CHANNELS_V1:
             rows = [tuple(r[i] for i in V1_FROM_V2) for r in rows]
         return nAA, base8, base4, rows
 
@@ -290,7 +292,18 @@ class CpsReader:
         nAA, base8, base4, rows = self._read_rows(row_index)
         if self.channels == CHANNELS_V1:
             rows = [(b, 0.0, y, 0.0, bml, 0.0, yml, 0.0) for b, y, bml, yml in rows]
+        elif self.channels == CHANNELS_V3:
+            rows = [r[:8] for r in rows]
         return nAA, base8, base4, rows
+
+    def read_row12(self, row_index):
+        """Returns (nAA, base8, base4, rows12): read_row8()'s 8-tuple followed by
+        (b_z3, y_z3, b_modloss_z3, y_modloss_z3) -- zeros unless this is a v3 store."""
+        nAA, base8, base4, rows8 = self.read_row8(row_index)
+        if self.channels == CHANNELS_V3:
+            _, _, _, rows = self._read_rows(row_index)
+            return nAA, base8, base4, rows
+        return nAA, base8, base4, [r + (0.0, 0.0, 0.0, 0.0) for r in rows8]
 
     def close(self):
         self._f.close()

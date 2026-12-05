@@ -17,14 +17,16 @@
 #include "CometPredictedMask.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <map>
 
 // tools/carafe_cps_to_inten.py's INTEN_FILE_MAGIC / CHANNEL_NAMES
 static const char* INTEN_FILE_MAGIC = "Comet Carafe intensity v3\n";
-static const char* CHANNEL_NAMES[8] = { "b_z1", "y_z1", "b_modloss_z1", "y_modloss_z1",
-                                        "b_z2", "y_z2", "b_modloss_z2", "y_modloss_z2" };
+static const char* CHANNEL_NAMES[12] = { "b_z1", "y_z1", "b_modloss_z1", "y_modloss_z1",
+                                         "b_z2", "y_z2", "b_modloss_z2", "y_modloss_z2",
+                                         "b_z3", "y_z3", "b_modloss_z3", "y_modloss_z3" };
 
 bool CometIntensityStore::s_bEnabled = false;
 bool CometIntensityStore::s_bHasModloss = false;
@@ -210,7 +212,8 @@ bool CometIntensityStore::LoadAndBind(const std::string& strFile, const VariantA
             fclose(fp);
             return Fail(" Error - \"" + strFile + "\": Channels field \"" + ch + "\" -- entry \"" + pair
                + "\" is not one this build understands (expected code=name pairs from: 0=b_z1, 1=y_z1, "
-               + "2=b_modloss_z1, 3=y_modloss_z1, 4=b_z2, 5=y_z2, 6=b_modloss_z2, 7=y_modloss_z2).\n");
+               + "2=b_modloss_z1, 3=y_modloss_z1, 4=b_z2, 5=y_z2, 6=b_modloss_z2, 7=y_modloss_z2, "
+               + "8=b_z3, 9=y_z3, 10=b_modloss_z3, 11=y_modloss_z3).\n");
          }
          s_bChannelPresent[code] = true;
          ++nPairs;
@@ -221,7 +224,8 @@ bool CometIntensityStore::LoadAndBind(const std::string& strFile, const VariantA
          return Fail(" Error - \"" + strFile + "\": Channels field must include 0=b_z1 and 1=y_z1.\n");
       }
       s_bHasModloss = s_bChannelPresent[CH_B_ML] || s_bChannelPresent[CH_Y_ML]
-                   || s_bChannelPresent[CH_B2_ML] || s_bChannelPresent[CH_Y2_ML];
+                   || s_bChannelPresent[CH_B2_ML] || s_bChannelPresent[CH_Y2_ML]
+                   || s_bChannelPresent[CH_B3_ML] || s_bChannelPresent[CH_Y3_ML];
    }
 
    // Which variable-mod slot the modloss channels correspond to: the first slot carrying a
@@ -359,12 +363,13 @@ bool CometIntensityStore::LoadAndBind(const std::string& strFile, const VariantA
    s_missing.store(0);
 
    char szMsg[512];
-   snprintf(szMsg, sizeof(szMsg), " Predicted-intensity file: %llu entries%s, %llu peaks; bound %zu of %zu index variants (%.2f%%)%s%s\n",
+   snprintf(szMsg, sizeof(szMsg), " Predicted-intensity file: %llu entries%s, %llu peaks; bound %zu of %zu index variants (%.2f%%)%s%s%s\n",
       (unsigned long long)nEntries, (s_bPerCharge ? " (per precursor charge)" : ""),
       (unsigned long long)nPeaksTotal, nBound, nVariants,
       nVariants ? 100.0 * nBound / nVariants : 0.0,
       (s_bHasModloss ? (s_iNlSlot >= 0 ? "; modloss channels active" : "; modloss channels present but no fragment NL active -- ignored") : ""),
-      ((s_bChannelPresent[CH_B2] || s_bChannelPresent[CH_Y2]) ? "; z2 channels present" : "; z1 channels only"));
+      ((s_bChannelPresent[CH_B2] || s_bChannelPresent[CH_Y2]) ? "; z2 channels present" : "; z1 channels only"),
+      ((s_bChannelPresent[CH_B3] || s_bChannelPresent[CH_Y3]) ? "; z3 channels present" : ""));
    logout(szMsg);
    if (nBound < nVariants)
    {
@@ -435,13 +440,14 @@ bool CometIntensityStore::Decode(unsigned int uiVariant, const Query* pQuery, in
    else
       pChosen = pEntry;
 
-   // Fragment charges this spectrum's ladder actually holds: 1..min(2, usiMaxFragCharge).
+   // Fragment charges this spectrum's ladder actually holds: 1..min(3, usiMaxFragCharge).
    int iMaxZ = pQuery->_spectrumInfoInternal.usiMaxFragCharge;
-   if (iMaxZ > 2)
-      iMaxZ = 2;
+   if (iMaxZ > 3)
+      iMaxZ = 3;
 
-   // Dense predicted ladder, sqrt(rel) = q/255. Channels 4-7 are the z2 predictions; they
-   // are skipped (and left out of |p|) when the spectrum does not score z2 fragments.
+   // Dense predicted ladder, sqrt(rel) = q/255. Channels 4-7 are the z2 and 8-11 the z3
+   // predictions; each is skipped (and left out of |p|) when the spectrum does not score
+   // fragments of that charge.
    const unsigned char* p = pChosen + KEY_SIZE + 1;   // skip key + charge byte
    unsigned int nPeaks = *p++;
    memset(out.pred, 0, sizeof(out.pred));
@@ -452,7 +458,7 @@ bool CometIntensityStore::Decode(unsigned int uiVariant, const Query* pQuery, in
       unsigned int ch = code >> 8;
       unsigned int pos = code & 0xFF;
       float v = (float)p[2] / 255.0f;
-      if (ch < NUM_CH && (int)pos < iLenMinus1 && (ch < CH_B2 || iMaxZ >= 2))
+      if (ch < NUM_CH && (int)pos < iLenMinus1 && (ch < CH_B2 || iMaxZ >= 2) && (ch < CH_B3 || iMaxZ >= 3))
       {
          out.pred[ch][pos] = v;
          out.dPredNorm2 += (double)v * v;
@@ -661,7 +667,7 @@ double CometIntensityStore::Score(const Decoded& d,
 
    for (int ctCharge = 1; ctCharge <= iMaxZ; ++ctCharge)
    {
-      int chOffset = (ctCharge == 2) ? CH_B2 : CH_B;   // z2 codes = z1 codes + 4
+      int chOffset = (ctCharge == 3) ? CH_B3 : (ctCharge == 2) ? CH_B2 : CH_B;   // z2 codes = z1 + 4, z3 = z1 + 8
       for (int ctIonSeries = 0; ctIonSeries < g_staticParams.ionInformation.iNumIonSeriesUsed; ++ctIonSeries)
       {
          int iWhichIonSeries = g_staticParams.ionInformation.piSelectedIonSeries[ctIonSeries];

@@ -78,6 +78,40 @@ class _NpFragmentTable:
         return [tuple(float(v) for v in row) for row in self._m[sl]]
 
 
+Z3_CHANNELS = ("b_z3", "y_z3", "b_modloss_z3", "y_modloss_z3")
+
+
+def _read_z3_columns(path):
+    """For a --channels 12 store: the per-ladder-row (b_z3, y_z3, b_modloss_z3, y_modloss_z3)
+    columns of an ms2_pred file (TSV or parquet) -- only b_z3/y_z3 are required (Prosit via
+    tools/koina_predict.py --z3 writes those two); absent modloss z3 columns read as 0."""
+    import numpy as np
+    if path.endswith(".parquet"):
+        import pandas as pd
+        df = pd.read_parquet(path)
+        cols = list(df.columns)
+        get = lambda c: df[c].to_numpy(dtype=np.float32)
+        n = len(df)
+    else:
+        import csv
+        with open(path, "r", newline="") as fh:
+            rd = csv.DictReader(fh, delimiter="\t")
+            cols = list(rd.fieldnames or ())
+            data = {c: [] for c in Z3_CHANNELS if c in cols}
+            for row in rd:
+                for c in data:
+                    data[c].append(float(row[c]))
+        n = len(next(iter(data.values()))) if data else 0
+        get = lambda c: np.asarray(data[c], dtype=np.float32)
+    if "b_z3" not in cols or "y_z3" not in cols:
+        raise ValueError(f"{path!r}: --channels 12 needs b_z3 and y_z3 columns")
+    out = np.zeros((n, 4), dtype=np.float32)
+    for i, c in enumerate(Z3_CHANNELS):
+        if c in cols:
+            out[:, i] = get(c)
+    return out
+
+
 def _read_ms2_pred_parquet(path):
     """Parquet counterpart of carafe_ms2_to_fi_mask.read_ms2_pred(): returns
     (_NpFragmentTable, has_modloss), mirroring its channel handling (all 4 modloss columns
@@ -109,7 +143,7 @@ def process_chunk(job):
     is a write, so no backlog can form."""
     chunk_base, chunk_tsv, ms2_df_path, ms2_pred_path, quant, n_channels = job
     qchar, qmax = carafe_cps.QUANT_PARAMS[quant]
-    keep = tuple(range(8)) if n_channels == carafe_cps.CHANNELS_V2 else carafe_cps.V1_FROM_V2
+    keep = tuple(range(n_channels)) if n_channels != carafe_cps.CHANNELS_V1 else carafe_cps.V1_FROM_V2
 
     out_rows = fi_mask.read_out_tsv(chunk_tsv)           # row_index -> content tuple
     if ms2_df_path.endswith(".parquet"):
@@ -118,6 +152,7 @@ def process_chunk(job):
     else:
         ms2_by_content = fi_mask.read_ms2_df(ms2_df_path)   # content -> (nAA, start, stop)
         pred, has_modloss = fi_mask.read_ms2_pred(ms2_pred_path)
+    z3 = _read_z3_columns(ms2_pred_path) if n_channels == carafe_cps.CHANNELS_V3 else None
 
     import array
     blob_parts = []
@@ -142,6 +177,8 @@ def process_chunk(job):
             continue
         nAA, start, stop = entry
         rows8 = pred[start:stop]   # list of 8-tuples, CHANNELS order, float32-derived
+        if z3 is not None:         # v3: append (b_z3, y_z3, b_modloss_z3, y_modloss_z3)
+            rows8 = [r + tuple(float(v) for v in z3[start + i]) for i, r in enumerate(rows8)]
         base8 = max((v for row in rows8 for v in row), default=0.0)
         base4 = max((v for row in rows8 for v in row[:4]), default=0.0)
         quantized = []
@@ -167,10 +204,11 @@ def main(argv=None):
     ap.add_argument("--source-out-tsv", required=True)
     ap.add_argument("--out", required=True, help="Output .cps path")
     ap.add_argument("--quant", choices=sorted(carafe_cps.QUANT_PARAMS), default="u8")
-    ap.add_argument("--channels", type=int, choices=(carafe_cps.CHANNELS_V1, carafe_cps.CHANNELS_V2),
+    ap.add_argument("--channels", type=int, choices=(carafe_cps.CHANNELS_V1, carafe_cps.CHANNELS_V2, carafe_cps.CHANNELS_V3),
                      default=carafe_cps.CHANNELS_V2,
                      help="8 (default): v2 store with all predicted channels incl. z2 "
-                          "fragments; 4: the original z1-only v1 layout")
+                          "fragments; 4: the original z1-only v1 layout; 12: v3 with the "
+                          "charge-3 b_z3/y_z3 (+ modloss z3) columns appended (Prosit via koina_predict.py --z3)")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--limit-chunks", type=int, default=0,
                      help="Process only the first N chunks (0 = all). A limited run FAILS "
