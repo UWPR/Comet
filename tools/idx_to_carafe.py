@@ -82,10 +82,11 @@ separate implementations stay in lockstep.
 Known limitation: Comet's variable-mod terminal flag (protein-N-term vs. plain peptide-N-term,
 etc.) is NOT persisted in the .idx header -- only whether a mod is N-term/C-term at all, and
 that information doesn't survive into the -x export either. Every N-term/C-term variable mod
-is therefore exported using the generic "@N-term"/"@C-term" site (matching what
+is therefore exported using the generic "@Any N-term"/"@Any C-term" site (the AlphaBase/peptdeep
+vocabulary -- "@N-term" alone is rejected by alphabase with a KeyError at prediction time; matching what
 AIGear.load_mod_map() itself produces for non-protein-term unimod entries); a mod that was
 configured in comet.params as specifically protein-terminal will still be tagged
-"@N-term"/"@C-term" here rather than "@Protein_N-term"/"@Protein_C-term". Peptides that happen
+"@Any N-term"/"@Any C-term" here rather than "@Protein N-term"/"@Protein C-term". Peptides that happen
 to sit at a protein terminus (cPrevAA/cNextAA == '-') are still detected correctly for applying
 *static* protein-terminal mods (add_Nterm_protein/add_Cterm_protein).
 
@@ -209,13 +210,13 @@ class CarafeModTable:
 
             site_text = mod_name.split(" of ", 1)[1] if " of " in mod_name else ""
             if site_text == "protein N-term":
-                self.entries.append((mass, "nterm", None, title + "@Protein_N-term", accession))
+                self.entries.append((mass, "nterm", None, title + "@Protein N-term", accession))
             elif site_text == "protein C-term":
-                self.entries.append((mass, "cterm", None, title + "@Protein_C-term", accession))
+                self.entries.append((mass, "cterm", None, title + "@Protein C-term", accession))
             elif site_text == "peptide N-term" or site_text == "N-term":
-                self.entries.append((mass, "nterm", None, title + "@N-term", accession))
+                self.entries.append((mass, "nterm", None, title + "@Any N-term", accession))
             elif site_text == "peptide C-term" or site_text == "C-term":
-                self.entries.append((mass, "cterm", None, title + "@C-term", accession))
+                self.entries.append((mass, "cterm", None, title + "@Any C-term", accession))
             elif len(site_text) == 1 and site_text.isalpha():
                 self.entries.append((mass, "residue", site_text, title + "@" + site_text, accession))
             # else: unrecognized site format (e.g. the pyro-Glu "Peptide N-term - Particular
