@@ -4,8 +4,16 @@ Companion to `docs/20260903_IntensityScore.md` (datasets, repo state). This docu
 how a predicted-intensity score gets into Comet as a *separate* score function, selectable as
 the primary search score via a user parameter, with XCorr untouched as the default.
 
-Branch state: `IntensityScore` fast-forwarded to carafe head `ddcd4280` on 2026-09-03 (build +
-57 fast tests pass). No scoring code written yet.
+Branch state (2026-11-16): `IntensityScore` forked from carafe head `ddcd4280` on 2026-09-03 and
+carries Phases 0-3s below (11 commits, last `c905a18a`; Phases 3p-3s uncommitted in the working
+tree). Implemented: the `.carafe_inten` store (z1/z2, and since Phase 3s z3 channels),
+the cosine / background-subtracted cosine / xcorr_pred family / shrunk cosine score columns,
+`primary_score` 0-8 (Section 2.4; 8 = the Phase 3r hybrid chooser), the fixed and per-spectrum
+scan-window restriction (Phase 3q), the cosine e-value plumbing (Phase 3p, not yet evaluated) and a
+Koina/Prosit stand-in for the Carafe inference stage (`tools/koina_predict.py`, Phase 3s). Best
+measured single-score configurations: the Phase 3r hybrid as a true primary, or xcorr as chooser with
+`intensity_score_m` as the ranking score (Phase 3s table). The TMTpro deficit of the plain shrunk
+cosine is diagnosed and explained (Phases 3q-3s).
 
 ## 1. Findings that shape the design
 
@@ -165,6 +173,12 @@ predicted_intensity_file =              # path to <flavor>.carafe_inten; empty =
 primary_score = 0                       # 0 = xcorr (default), 1 = intensity score
 ```
 
+(Shipped value set, Phase 2-3k: 0 xcorr, 1 intensity_score, 2 intensity_score_bg, 3 xcorr_pred,
+4 xcorr_pred_g, 5 xcorr_pred_lin, 6 xcorr_pred_n, 7 intensity_score_m; out of range warns and
+uses 0. Further params added in Phase 3: `intensity_score_m0` (default 5), `xcorr_pred_norm_mode`
+/ `_param`, `xcorr_norm_mode` / `_param`. The init validation below applies to every nonzero
+`primary_score`.)
+
 Plumbing follows the `fragment_index_predicted_mask_file` / `index_search_type` precedents:
 `Comet.cpp` parse map (trim-whitespace string; `parse_int`), `Options` fields
 `sPredictedIntensityFile` / `iPrimaryScore` (`core/Params.h`), defaults in
@@ -243,7 +257,7 @@ Implemented: `CometSearch/CometIntensityStore.{h,cpp}` (load + guards + variant 
 `Score()`), fused into `XcorrScoreI()` via a new `uiVariant` argument (FI_DB passes
 `uiWhichVariant`, PI_DB passes its `g_dbIndexVariants` position, PI on-the-fly decoys pass
 `NO_VARIANT`), `Results::fIntensityScore`, params `predicted_intensity_file` /
-`primary_score` (value 1 accepted with a warning, not yet honored), output in txt (after
+`primary_score` (at this point value 1 was accepted with a warning but not honored; honored from Phase 2), output in txt (after
 `delta_cn`), pepXML (`intensity_score`), pin (`IntensityScore` after `Sp`), mzIdentML
 (`userParam Comet:intensity_score`), `CometScores::dIntensityScore` + `ScoreWrapper`
 property for RTS, `qvalue.py --score-col`. Tests T39 (plumbing + guards) and T40 (exact
@@ -1044,8 +1058,7 @@ true primary maximizes decoys over their candidates too. Conclusions: `primary_s
 is the strongest chooser for high-res/phospho work and the sane default where a single
 primary must serve (RTS); the ion-trap chooser and the calibrated-score work (cosine
 e-value over z_n) remain with the weighted-xcorr family and Phase 3h's plan. Next:
-mokapot over the p7 pins (needs `intensity_score_m` as a pin feature -- not yet written
-to .pin) to test whether the shrunk-cosine primary lifts the Phase 3g ceiling-recovery
+mokapot over the p7 pins (needs `intensity_score_m` as a pin feature -- added in Phase 3l) to test whether the shrunk-cosine primary lifts the Phase 3g ceiling-recovery
 further.
 
 **Phase 3l (2026-09-10): mokapot over the shrunk-cosine (p7) primary -- new best on
@@ -1127,18 +1140,406 @@ seed spread of two files. Artifacts: m0=4 p7 outputs/pins archived as `*_p7m4.*`
 their mokapot fits in `mokapot_p7_m04/`; current-default outputs are `*_p7.*` +
 `mokapot_p7/`; the m0 sweep chooser outputs remain `*_p7m2/5/8.txt`.
 
-**Phase 2 (original plan): primary-score switch.** Section 2.5 in full, RTS plumbing, init validation.
+**Phase 3n (2026-09-11): does mokapot's RE-PICKING earn its keep? (N-1-only vs full
+re-ranking.)** Question (user): how often does mokapot's per-unit winner displace the
+search's rank-1, and what is re-picking worth vs feeding mokapot only each unit's N=1
+PSM (dedup per (scan, charge); rank parsed from the pin SpecId's trailing field)?
+xcorr pins generated (`*_p0pin.pin`, Xcorr kept per the 3g protocol); N-1-only fits =
+3-seed means (`mokapot_r1_{p7,p0pin}/`), xcorr full re-rank = seed 1 (reproduces Phase
+3g's 3-seed means to 0.02%: 373,920 vs 373,984). Displacement rate = reported target
+picks whose SpecId rank != 1 (every displaced row is a different peptide):
+
+| | ITMS2 | OTMS2 | phospho | all 15 |
+|---|---|---|---|---|
+| xcorr displacement | 34.4% | 7.7% | 19.8% | 25.9% |
+| shrunk-cosine displacement | 30.6% | 6.1% | 20.4% | 23.4% |
+| xcorr + mokapot, N-1 only | **175,698** | **131,834** | **76,695** | **384,226** |
+| xcorr + mokapot, full re-rank | 167,245 | 131,210 | 75,465 | 373,920 |
+| shrunk cosine + mokapot, N-1 only | 230,810 | **142,364** | **83,563** | 456,737 |
+| shrunk cosine + mokapot, full re-rank | **232,631** | 140,978 | 83,256 | **456,865** |
+
+Finding: despite displacing a quarter of all picks, re-picking is NET NEGATIVE for
+xcorr (-10,306 all-15, worse on every set: N-1-only 384,226 beats full re-ranking's
+373,920 by +2.8%) and a wash for the shrunk cosine (+128 all-15; re-picking helps only
+ITMS2, +1,821). The mechanism is the Phase 3f true-primary asymmetry in a new guise:
+re-picking maximizes the learned score over 5 candidates for DECOY spectra too, lifting
+the decoy null by more than the extra correct targets it recovers -- and the better the
+search's own chooser, the less there is to recover (cosine's N-1 vs re-rank gap is 80x
+smaller than xcorr's displacement churn would suggest). Practical implications: (1)
+mokapot's value here is ~all calibration, not candidate selection -- consistent with
+TMP's flatness across every variant; (2) with the shrunk-cosine primary, exporting
+num_output_lines = 1 pins would give the same mokapot result at a fifth of the pin
+size; (3) the xcorr+mokapot rows in Phase 3g/3l slightly UNDERSTATE what xcorr's picks
+support (384,226 is the fairer "xcorr pipeline" number), which narrows the
+shrunk-cosine pipeline's margin to +18.9% -- still decisive, and the shrunk cosine
+remains ahead in every arrangement.
+
+**Phase 3o (2026-09-11): all-PSM FDR (no per-spectrum competition) on the shrunk-cosine
+pins -- multiple identifications per spectrum.** Each PSM row given a unique ScanNr so
+mokapot never collapses a spectrum's 5 candidates (`mokapot_all_p7/`; 3-seed means),
+q-values over ALL PSMs. Totals at 1%: ITMS2 220,521 (-5.2% vs re-rank -- the 4 extra
+rows/spectrum dilute separation at low-res), OTMS2 142,794 (+1.3%), phospho 236,708
+(+184%). The phospho blow-up is NOT co-isolation: 72.0% of its passing spectra have >= 2
+passing PSMs and 97.6% of those are phospho-site POSITIONAL ISOMERS of the same peptide
+(e.g. 21k spectra pass with all 5 site placements) -- localization ambiguity surfacing
+as extra "PSMs" (AScorePro's territory, and exactly the masked-vs-unmasked site-shift
+population of docs/20260826_carafe.md 6.5.1), not multiple precursors. The candidate
+co-isolation signal is the DISTINCT-peptide multi-pass spectra: 2,896 / 2,275 / 1,414
+(1.3-2.1% of identified spectra per set, nearly all exactly 2 peptides) -- plausible
+near-isobaric chimera rates given that all candidates share the precursor within +/-20
+ppm (true wide-window chimeras never enter the candidate list). Caveats: subrank TDA is
+methodologically shaky (target subranks share fragments with the true peptide, decoy
+subranks don't, so the decoy count underestimates subrank false targets -- the
+established rank-1-only FDR rule stands for reported numbers); a peptide-parsing gotcha
+worth remembering: mod masses in the Peptide column contain dots, so strip [] groups
+BEFORE trimming flank residues.
+
+**Phase 3p (2026-10-28): cosine e-value, first implementation (option 1: per-spectrum
+histogram + synthetic decoys). IMPLEMENTED, NOT YET EVALUATED ON REAL DATA.** Decision (user,
+2026-10-28): reuse the xcorr e-value's machinery on `intensity_score_m` -- a per-spectrum
+histogram of the shrunk cosine, log-linear cumulative tail fit (`LinearRegression()` as is),
+`e = 10^(slope*score + intercept)` -- and, because an FI_DB search scores only ~100 prescreened
+candidates per spectrum, top the histogram up with precomputed synthetic decoys. What the decoy
+is (flat predicted pattern vs Carafe-predicted peptides of differing precursor mass) and how many
+(3000 vs other) are explicit analysis variables, so both are parameterized/isolated:
+- Param `intensity_evalue_decoys` (default 0 = off; max `EXPECT_DECOY_SIZE` = 3000): the histogram
+  size, i.e. real scored candidates topped up to this count with decoys (the xcorr e-value's
+  rule). Needs `predicted_intensity_file` + an indexed search (refused otherwise).
+- `Query::iIntenHistogram` / `uiIntenHistogramCount`, filled in `XcorrScoreI()` with each
+  candidate's `intensity_score_m` (bin = score * `INTEN_HISTO_SCALE` = 100, so 0.01-wide bins,
+  max bin 100 < `HISTO_SIZE`); candidates without a record are not counted.
+- `CometPostAnalysis::CalculateIntensityEValue()` (called at the end of `CalculateEValue()`, so the
+  batch and RTS paths both get it): `AddIntensityDecoys()` + `LinearRegression()` + a new
+  `Results::dIntensityExpect` for every stored target and decoy hit. The xcorr `expect` is untouched.
+- Decoys = the same 3000 `decoyIons[]` peptides as the xcorr e-value, each given a FLAT pattern:
+  sqrt-relative intensity 1.0 on every z1 b/y ion, 0 on z2 ions (z2 slots still count in |o| and
+  the matched count for 3+ spectra, as `CometIntensityStore::Score()` counts unpredicted ladder
+  slots). Scored with the same inverted-index scatter as `GenerateXcorrDecoys()`: dot, |o|^2 and the
+  matched count m only involve NONZERO observed slots, so one scan of the spectrum's nonzero bins
+  gives all three for every decoy (cos = dot/sqrt(|p|^2|o|^2), shrunk by m/(m+m0) exactly like the
+  real candidate). A Carafe-predicted decoy set slots in by replacing `fWeight` per ion and the
+  per-decoy |p|^2 in `InitIntensityDecoys()`; the scoring loop does not change.
+- Output: txt column `intensity_evalue` right after `inten_deff`, present only when the param is > 0
+  (default output byte-identical). Not yet in pepXML / pin / mzIdentML / RTS `ScoreWrapper`.
+- Test T43 (`t43_intensity_evalue`): off = unchanged header; on = new column after `inten_deff`,
+  value in (0, 999], every other column identical, refusal without an intensity file, out-of-range
+  warns and turns off. Fast suite 62/62. This checks plumbing only -- there is no first-principles
+  oracle for the decoy histogram yet.
+Known limitations to examine in the analysis: (1) the decoy count is 3000 minus the real candidates,
+so the real (prescreened, high-scoring) candidates are a small contaminating minority of the null;
+(2) the flat pattern's |p| and z2 handling do not match Carafe predictions, so the null's
+n-dependence (Phase 3h) is only as good as the decoys' ladder-length distribution -- decoys are
+precursor-mass independent, unlike a candidate's ladder; (3) the shrunk cosine is bounded in
+[0,1) and may not have an exponential tail, so the `LinearRegression()` windowing heuristics
+(tuned for xcorr bins) may need a cosine-specific fit; (4) cost: one scan of the spectrum's
+nonzero bins plus ~480K-entry-table lookups per spectrum, comparable to the xcorr decoys.
+Evaluation plan (blocked, see below): rescoring column and true-primary on the 15-file sets by
+-log10(intensity_evalue) vs z_n's +25.7% (Phase 3h) and mokapot; then sweep N and decoy type.
+BLOCKER: the benchmark artifacts the Phase 3f-3o runs used (the OxMet / phospho-large `.idx` and
+`.carafe_inten` files under `/mnt/c/Work/Comet-master/20260420-human-phosho/carafe_*_2026090*`)
+are no longer on this machine (that directory and the `Comet-master` checkout are gone), so no
+real-data run could be done in this session; they must be rebuilt or restored.
+
+**Phase 3q (2026-10-29 .. 2026-11-05): the TMTpro deficit -- diagnosis and the scan-window fix.**
+Evaluation on the manuscript datasets (`/mnt/c/Work/data/inten_eval/20261028_paper/`, `eval_paper.py`;
+rank-1 PSMs @1% FDR, mokapot 3-seed means) reproduced the 15-file HeLa numbers exactly after the
+OxMet artifacts were rebuilt (`20261029_hela/`) and added TMTpro (A2/A4, CID-TMT model, Lumos/35)
+and the three QE2 phospho runs:
+
+| Dataset | xcorr | shrunk cosine | TMP x/c | xcorr +mok N-1 / re-rank | shr cos +mok N-1 / re-rank |
+|---|---|---|---|---|---|
+| Ion-trap HeLa (5) | 80,976 | 139,141 (+71.8%) | 68.35 / 69.96 | 175,698 / 167,266 | 230,810 (+31.4%) / 232,631 (+39.1%) |
+| High-res HeLa (5) | 106,624 | 126,275 (+18.4%) | 83.73 / 84.79 | 131,834 / 131,212 | 142,364 (+8.0%) / 140,978 (+7.4%) |
+| TMTpro (2) | 14,597 | 10,980 (-24.8%) | 66.11 / 64.61 | 18,222 / 17,910 | 17,872 (-1.9%) / 17,800 (-0.6%) |
+| Phospho (2) | 35,946 | 42,158 (+17.3%) | 80.52 / 82.11 | 40,736 / 40,068 | 45,221 (+11.0%) / 44,956 (+12.2%) |
+| Phospho (3) | 42,682 | 57,723 (+35.2%) | 77.45 / 77.98 | 56,258 / 55,342 | 60,771 (+8.0%) / 61,052 (+10.3%) |
+
+TMTpro is the one dataset where the shrunk cosine loses as a single score. What was established:
+1. **Fixed scan range (400-1600 m/z on the TMT ion-trap scans).** Predicted ions outside it can
+   never be observed but stay in |p|: 7% of the confident PSMs' singly charged ladder lies below
+   400 and 23% above 1600 (heavy TMT peptides). Fixed knobs `intensity_score_min_mz` /
+   `_max_mz` (floor 400: -24.8% -> -18.3%; window 400-1600: -15.2%; mokapot pipelines flip to
+   +3.4% / +5.3%). The production form, `intensity_score_scan_window = 1`, takes each
+   spectrum's own acquisition range (`Query::_spectrumInfoInternal.dScanWindowLow/High`, from
+   MSToolkit's scan window -- mzXML `startMz`/`endMz` now preferred over the observed extremes
+   `lowMz`/`highMz` in `saxmzxmlhandler.cpp`, mzML scan-window limits; observed extremes as the
+   fallback for formats without a range and on the RTS path) and drops out-of-window slots from
+   dot, |o|, |p| and m (`CometIntensityStore::ScanWindowBins()`, shared with the Phase 3p decoy
+   table, which recounts |p| per spectrum under the window). Also fixed on the way: MSToolkit
+   `Spectrum` never initialized/copied `scanWinLower/Upper`, so copies carried garbage. Results:
+   identical to the fixed 400-1600 window on TMT (12,383, -15.2%); neutral where scan ranges are
+   wide (ITMS2 20240508 -0.3%, OTMS2 Hela_01 +1 PSM, MM2_R1 +1 PSM). Default still 0 -- flip
+   after the remaining sets are re-run. T44 pins both forms against an exact oracle.
+2. **4+/5+ spectra are scored with the 3+ record** (the paper predicted charges 2 and 3 only).
+   Within the 4+ class the cosine finds 1 PSM vs xcorr's 519 even as a rescoring column on
+   xcorr's own picks, and the fit on confident 4+ targets drops to 0.62 (top-5 predicted ions
+   matched 3/5 vs 5/5 at 2+/3+). TMT has 7% 4+ spectra (HeLa 3%, Phospho (3) 31%). Charge-4
+   predictions, merged into the per-charge file (`tmt_z4/`, `carafe.py inten-merge`, 19.5M records),
+   repair it: A2 4+ class 1 -> 466 (xcorr 519, e-value 557), 4+ TMP 58.7 -> 63.8, fit on confident 4+
+   targets 0.617 -> 0.861 (5+ 0.405 -> 0.705 with the 4+ record), 2+/3+ unchanged; A2 total 5,937 ->
+   6,404 (-8.2% vs xcorr). Predict charges 2-4 by default. Found on
+   the way: this branch's `idx_to_carafe.py` writes the N-terminal TMT mod as `TMTpro@N-term`,
+   which alphabase rejects (`KeyError`); the model vocabulary wants `TMTpro@Any N-term` (the
+   paper repo's tools write that). Not yet fixed in the tool.
+3. **Ruled out:** prediction quality at 2+/3+ (the CID-TMT model fits confident TMT PSMs as well
+   as the generic model fits HeLa: cosine 0.968/0.893 vs 0.963/0.844, spectral angle 0.88/0.79
+   vs 0.87/0.82, top-5 predicted ions 5/5; proline effect predicted -- `tmt_model_check/`);
+   the model choice (the generic model is unusable on TMT: 0 PSMs, documented in
+   `ai_pred.py`); `isotope_error`; HCD-vs-CID / resolution per se; single huge un-predicted
+   peaks (precursor -NH3/-H2O/-64 and TMTc complement ions dominate half the TMT 2+ spectra but
+   high-cosine decoys are diffuse multi-slot matches, as on HeLa).
+4. **What remains at 2+/3+ (-20% single score, +1-2% after mokapot) is a score-form effect.**
+   Binned by matched fragments m, the shrunk cosine's target median is flat (~0.75-0.80) and its
+   decoy maximum flat (~0.60-0.64) on every dataset -- more evidence buys it nothing -- while
+   xcorr's target median climbs with m and on TMT CID (35% of TIC in b/y, long ladders, z3
+   fragments) reaches 4.0 at m >= 45 against a flat decoy 1.3 (AUC 0.98-0.999); on HeLa it only
+   reaches 2.5 (AUC 0.91-0.97). On TMT 3+ the cosine's tails also overlap more: decoy p95 ~0.71
+   vs 0.67 on HeLa, target p10 ~0.70 vs 0.73, so 12-15% of true 3+ PSMs sit below the decoy p95
+   (HeLa 4%). The z2 channel is load-bearing on TMT (z1-only predictions zero the 3+ class).
+   Implication: an evidence-aware form (m beyond the saturating m/(m+5), or a hybrid with xcorr)
+   rather than a better TMT model. Scripts: `sep_vs_m.py`, `tails.py`, `decoystat.py`.
+
+**Phase 3r (2026-11-05): the hybrid chooser, `primary_score = 8` = xcorr + k * intensity_score_m
+(`intensity_hybrid_weight`, default 2).** The offline screen of evidence-aware variants
+(`screen_variants.py`, rescoring columns on xcorr's rank-1 picks, @1% FDR) showed the TMT deficit is a
+CHOOSER effect: as a column on xcorr's picks the shrunk cosine is +24.3% over xcorr on TMT A2 (windowed)
+and xcorr + 2*cos is +31.8% -- the same magnitude as on the HCD sets -- while as the chooser it is -15%.
+So the hybrid keeps xcorr's picking (TMP) and adds the cosine's cross-spectrum calibration. As a true
+primary (chooser), single run each, scan window on:
+
+| run | xcorr | shrunk cosine | hybrid k=2 |
+|---|---|---|---|
+| TMT A2 | 6,973 (TMP 65.40) | 5,937 (-14.9%, 64.39) | **8,750 (+25.5%, 65.58)** |
+| ITMS2 20240508 | 9,979 (65.93) | 20,789 (+108%, 67.66) | **26,408 (+165%, 68.99)** |
+| OTMS2 Hela_01 | 22,671 (83.13) | 26,853 (+18.4%, 84.22) | **27,194 (+20.0%, 84.08)** |
+
+Weight sweep (k = 1, 4) and the full 17-run / mokapot evaluation (`hybrid/run_all.sh`, outputs
+`<ds>_hyb/`) follow. T41's loop covers primary 8 (identical PSM/columns on the fixture; the
+out-of-range probe moved to 9).
+
+**Phase 3s (2026-11-15/16): a second predictor (Prosit-TMT via Koina), the charge-3 fragment
+channel, and the TMTpro post-mortem.** Question: is the TMTpro deficit a property of the Carafe
+CID-TMT model, or of the fragment charges the predictions cover (Carafe/peptdeep predict z1/z2 only;
+TMTpro CID of 3+/4+ precursors yields mostly multiply charged fragments)? Both were testable with
+Prosit-TMT (Gabriel et al. 2022; Koina model `Prosit_2020_intensity_TMT`: HCD/CID, FTMS/ITMS, TMT/
+TMTpro/iTRAQ labels, y/b ions at charges 1-3, <= 30 aa, N-terminal label required).
+
+Tooling. `tools/koina_predict.py` replaces the Carafe inference stage (s4) for any Koina intensity
+model (originally Prosit's fixed 174-slot layout; annotation-driven since addendum 2 below): it reads
+the same `idx_to_carafe.py` peptide TSV, rewrites alphabase mods to UNIMOD bracket
+notation (`[UNIMOD:2016]-PEPTIDEK[UNIMOD:2016]`, C[UNIMOD:4], M[UNIMOD:35], ...), sends 1000-row
+sync requests from a thread pool (8 workers: 4-7k rows/s against the public server; each request
+with its own retries -- koinapy's semi-async fan-out fails a whole 50k-row chunk on one bad row), and
+writes the chunk layout `carafe.py cps` consumes (`chunks/`, `chunk_preds/<chunk>_ms2_df.tsv` +
+`_ms2_pred.tsv`, `.done`). Rows the model cannot encode (selenocysteine U -- 578 of 11.06M rows --
+or over `--max-length`) become zero records. Ladder mapping validated against the Carafe CID-TMT
+predictions for 200 peptides: cosine 0.854 as mapped vs 0.426 mirrored, and a +/-1 row shift drops
+the b/y correlations from 0.87/0.60 to <= 0.50/0.44, so orientation and alignment are right. With
+`--z3` it also writes `b_z3`/`y_z3`; `carafe.py cps --channels 12` writes a v3 store (the v2 eight
+channels + `b_z3, y_z3, b_modloss_z3, y_modloss_z3`; `CpsReader.read_row12()`), `carafe.py inten`
+emits channel codes 8-11 (`CHANNEL_NAMES`), and `CometIntensityStore` (NUM_CH 12) scores the z3
+ladder for spectra with usiMaxFragCharge >= 3 -- i.e. only 4+/5+ precursors under
+max_fragment_charge = 3. Files declaring only codes 0-7 are unaffected (T38-T44 pass); there is no
+dedicated z3 unit test yet (T40's oracle covers z1/z2).
+
+Search space. Prosit-TMT's 30-aa cap was met by rebuilding the TMT index at peptide_length_range 7-30
+(`/mnt/c/Work/data/inten_eval/20261115_prosit_tmt/`: 11,059,730 peptide-charge rows, 85% of the
+7-50 set), so every variant has a record from both predictors. Carafe CID-TMT inference was re-run
+on that set (the store is keyed to its export). Both intensity files bind 100% of the 5,529,865
+index variants. Searches: A2/A4, window 400-1600, p0/p7, outputs `20261028_paper/tmt30_*`.
+
+| 7-30 aa index, A2 / A4 | xcorr | e-value | shrunk cosine (primary) | TMP p0 -> p7 | fit: conf-target / decoy cosine | fit by charge 2+ / 3+ / 4+ |
+|---|---|---|---|---|---|---|
+| Carafe CID-TMT, z1/z2 | 6,780 / 7,368 | 7,514 / 8,284 | 5,908 / 6,414 (-12.9%) | 65.0->64.1 / 66.6->65.5 | 0.932 / 0.527 | 0.981 / 0.914 / 0.650 |
+| Prosit-TMT CID, z1/z2 | same | same | 4,768 / 5,029 (-30.8%) | 65.0->63.2 / 66.6->64.8 | 0.910 / 0.533 | 0.957 / 0.892 / 0.654 |
+| Prosit-TMT CID, z1-3 | same | same | 4,858 / 5,105 (-29.6%) | 65.0->63.1 / 66.6->64.8 | 0.915 / 0.787 (p7 basis) | 0.958 / 0.895 / 0.637 |
+
+Per charge class (q within class), A2 | A4: 2+ xcorr 2,764 | 3,205, Carafe 2,478 | 2,623, Prosit
+1,917 | 1,943; 3+ xcorr 4,310 | 4,725, Carafe 3,858 | 4,278, Prosit 3,338 | 3,500 (z1-3: 3,353 |
+3,478); 4+ xcorr 392 | 404, Carafe 27 | 1, Prosit 61 | 37 (z1-3: 11 | 51). Mokapot (3-seed means,
+xcorr +mok 17,676 N-1 / 17,409 re-rank): Carafe 18,483 (+4.6%) / 18,555 (+6.6%); Prosit z1/z2
+17,879 (+1.1%) / 17,473 (+0.4%); Prosit z1-3 17,871 (+1.1%) / 17,688 (+1.6%).
+
+Findings. (1) Carafe CID-TMT is the better z1/z2 predictor for this data on every measure (fit at
+every charge, PSMs as primary +26% over Prosit, mokapot +4.6% vs +1.1%); Prosit's loss is largest at
+2+, where its uncalibrated CE input (acquisition NCE 34 was passed; MSBooster calibrates NCE per
+dataset) is the likely cause -- not pursued, since Prosit's confident-target fit at 2+ is still 0.957.
+(2) The 7-30 restriction barely moves Carafe's deficit (-15.2% -> -12.9%): peptide length was not
+the problem. (3) The charge-3 channel is a wash: no effect at 3+ (z3 is not scored there), and at 4+
+Prosit's z3 intensities LOWER the fit on true PSMs (0.711 -> 0.637) -- they do not match what is
+observed -- so the 4+ class is not rescued (11 | 51 vs 61 | 37). The missing-fragment-charge
+hypothesis of Phase 3q is falsified, at least with Prosit's predictions. (4) A second, independently
+trained model reproducing the same pattern (equal fit on true PSMs, same chooser deficit) rules out a
+Carafe-model artifact. (5) An earlier control, the installed generic peptdeep model on the TMT
+peptides (`20261028_paper/tmt_generic/`), gave ~0 PSMs and TMP 54% (chance): `ai_pred.py` itself
+documents that model as unusable for TMT (median spectral angle ~0.37), so that run says nothing
+about model choice. (6) Spectral density per Da is identical between TMT A2 and ITMS2 (0.44 vs 0.47
+peaks/Da), ruling out chance-match inflation as the TMT/HeLa difference.
+
+Post-mortem of the TMTpro deficit (Phases 3q-3s together). Ruled out by direct test: prediction
+quality (CID-TMT fit 0.907-0.932 on true PSMs, >= HeLa's 0.90), candidate pool (`isotope_error`),
+peptide length, fragment binning (identical to ITMS2's), spectral density, fragment-charge coverage.
+Established: ~40% of the single-score deficit is the fixed 400-1600 m/z scan range (Phase 3q, fixed by
+the scan window); the rest is the Phase 3f chooser asymmetry -- as a rescoring column on xcorr's own
+picks the shrunk cosine is +25% over xcorr on TMT A2 (8,480 vs 6,780; cosine_bg 3,555, xcorr_pred
+6,931) and +224% on ITMS2 (32,681 vs 10,078), but letting it choose lifts decoys by more than it
+recovers, which on HeLa is masked by xcorr's cross-spectrum miscalibration (e-value +67% over xcorr on
+ITMS2, +12% on TMT) and on TMT is not. The one genuine separation failure is the 4+ class (126 vs 392
+even on xcorr's picks; 7% of TMT spectra), which neither predictor's z1-z3 intensities fix. This is
+the diagnosis Phase 3r's hybrid chooser already acts on.
+
+The ranking-only arrangement ("xcorr chooses, shrunk cosine ranks": `primary_score = 0`, output
+ranked by `intensity_score_m`; no new code, never retains a candidate xcorr would not), rank-1 PSMs
+@1% FDR, no mokapot:
+
+| Dataset | xcorr | e-value | shrunk cosine as primary | xcorr-chosen, cosine-ranked |
+|---|---|---|---|---|
+| Ion-trap HeLa (5) | 80,976 | 135,173 | 139,141 (+72%) | **188,332** (+133%; +39% vs E) |
+| High-res HeLa (5) | 106,624 | 114,821 | 126,275 (+18%) | **127,802** (+20%; +11% vs E) |
+| TMTpro (2) | 14,597 | 16,380 | 10,980 (-25%) | **16,558** (+13%; +1% vs E) |
+| TMTpro (2) 7-30, Carafe, window | 14,148 | 15,798 | 12,322 (-13%) | **17,706** (+25%; +12% vs E) |
+| Phospho (2) | 35,946 | 39,521 | 42,158 (+17%) | **43,856** (+22%; +11% vs E) |
+| Phospho (3) | 42,682 | 53,383 | 57,723 (+35%) | **60,080** (+41%; +13% vs E) |
+
+It beats the cosine-as-primary and the e-value on every dataset and turns TMT positive; it is the
+pure-ranking form of Phase 3r's hybrid (whose k = 2 chooser reached +25.5% on TMT A2 as a true
+primary). Decision pending: keep the v3 (12-channel) store format (backward compatible, harmless) or
+drop it now that its motivating hypothesis failed; and whether the chooser/ranker split becomes the
+recommended single-score configuration. Koina notes for future use: public server at
+koina.wilhelmlab.org:443 (gRPC via koinapy 0.0.11 in `~/.koina/.venv`), max batch 1000, inputs are
+processed in memory and not stored per the Koina paper, no published rate limit; self-hosting needs an
+NVIDIA GPU (Docker + nvidia-container-toolkit). `Prosit_2020_intensity_CID` (unlabelled ion-trap
+CID) and UniSpec (full HCD spectra, z <= 3, many ion types) are the other candidates worth a test.
+
+**Phase 3s addendum (2026-11-16): Prosit vs Carafe on the HeLa sets (HCD).** The same model swap
+on home ground for both predictors: `Prosit_2020_intensity_HCD` (ProteomeTools tryptic + non-tryptic
+HCD on a Lumos, CE 20-35, C[UNIMOD:4]/M[UNIMOD:35], y/b z1-3, <= 30 aa; inputs
+peptide_sequences / precursor_charges / collision_energies only, no fragmentation input) against
+Carafe's installed generic model (ai_pred.py defaults, as the Oct 29 OxMet run). Both HeLa sets are
+HCD at NCE 30 (ITMS2: Fusion Lumos, ion-trap readout; OTMS2: Exploris 480), so the CE input was known
+rather than guessed. OxMet index rebuilt at 7-30 aa (`20261116_prosit_hela/`: 6,905,700
+peptide-charge rows, 92% of the 7-35 set -- 8.2% of OxMet rows exceed 30 aa); Koina run 139 chunks
+in 25 min (~4.6k rows/s), Carafe re-inferred on the same export; both intensity files bind 100% of
+the 3,446,069 index variants; searches with the HeLa params (no window, as every HeLa row above),
+outputs `20261028_paper/{itms2,otms2}_30_{carafe,prosit}/`.
+
+| 7-30 index, 5 runs each | xcorr | e-value | shrunk cosine (primary) | xcorr-chosen, cosine-ranked | TMP p0 -> p7 | fit conf / decoy (2+ / 3+ / 4+) |
+|---|---|---|---|---|---|---|
+| Ion-trap HeLa, Carafe generic | 83,941 | 133,069 | **137,361 (+63.6%)** | 185,428 (+120.9%) | 68.32 -> 69.91 | 0.937 / 0.532 (0.966 / 0.869 / 0.609) |
+| Ion-trap HeLa, Prosit HCD | same | same | 133,558 (+59.1%) | 184,872 (+120.2%) | 68.32 -> 69.73 | 0.941 / 0.554 (0.970 / 0.874 / 0.626) |
+| High-res HeLa, Carafe generic | 105,710 | 113,668 | **125,421 (+18.6%)** | 126,933 (+20.1%) | 83.67 -> 84.72 | 0.911 / 0.371 (0.939 / 0.865 / 0.647) |
+| High-res HeLa, Prosit HCD | same | same | 124,705 (+18.0%) | 126,482 (+19.6%) | 83.67 -> 84.67 | 0.909 / 0.390 (0.938 / 0.862 / 0.662) |
+
+Per charge, cosine as primary (Carafe / Prosit): ITMS2 2+ 92,669 / 89,928, 3+ 45,076 / 43,747, 4+
+897 / 720; OTMS2 2+ 83,038 / 82,776, 3+ 41,069 / 40,393, 4+ 2,869 / 2,902. Mokapot (3-seed means;
+xcorr +mok ITMS2 173,571 N-1 / 165,028 re-rank, OTMS2 130,558 / 130,082): ITMS2 Carafe 228,035
+(+31.4%) / 230,311 (+39.6%), Prosit 227,581 (+31.1%) / 229,682 (+39.2%); OTMS2 Carafe 141,168
+(+8.1%) / 139,810 (+7.5%), Prosit 141,053 (+8.0%) / 139,775 (+7.5%).
+
+Findings. (1) On HCD data the two predictors are near-equivalent: Prosit's fit on xcorr's confident
+targets is as good as or marginally better than Carafe's at every charge, its decoy cosines are a
+little higher (0.554 vs 0.532; 0.390 vs 0.371), so as a single score it ends up slightly behind (-2.8%
+ITMS2, -0.6% OTMS2, spread over 2+ and 3+ alike; 4+ is noise), tied in the xcorr-chosen/cosine-ranked
+arrangement (-0.3% / -0.4%), and indistinguishable after mokapot (within the seed spread). (2) Both
+reproduce the 7-35 Carafe margins on the smaller index (ITMS2 +31.4% / +39.1%, OTMS2 +8.0% / +7.4%);
+the 7-30 restriction costs the cosine nothing -- its lower single-score gain on ITMS2 (+63.6% vs
++71.8%) is xcorr itself gaining more from the smaller space (83,941 vs 80,976). (3) Together with
+the TMT rows this says the TMT result (Prosit -26% vs Carafe CID-TMT) was the labelled-CID case
+specifically -- the likeliest cause being Prosit's uncalibrated CE input there (acquisition NCE 34
+passed uncalibrated; MSBooster calibrates NCE per dataset), since on HCD with a known CE Prosit
+matches. (4) Prosit via Koina is therefore an adequate substitute for Carafe's generic model on HCD
+data, with the operational caveats of Section Phase 3s (public server, <= 30 aa, 20 standard
+residues, no neutral-loss channels). Phospho was NOT run: 45.2% of the phospho peptide-charge rows
+(97.5M of 215.7M) exceed Prosit's 30-aa cap, the remaining ~118M rows would be ~7.5 h of continuous
+public-server requests, the only phospho-capable Prosit models (Prosit-PTM 2025, a preprint) predict
+no neutral-loss channels, and the HeLa result already answers the model-choice question for HCD.
+
+**Phase 3s addendum 2 (2026-11-17/19): three more Koina predictors, the pipeline control, and
+the FDR convention.** `tools/koina_predict.py` was rewritten to be ANNOTATION-DRIVEN: it asks every
+model for `intensities` plus its annotation output and maps the plain b/y annotations ("b3+2" for
+Prosit / ms2pip / AlphaPeptDeep, "y7^2" / "y7" for UniSpec and Altimeter) onto the ladder, ignoring
+a ions, precursor, immonium, internal and neutral-loss entries; model inputs (collision energy,
+instrument, fragmentation) are sent only when the model declares them. It reproduces the earlier
+fixed-layout Prosit output bit for bit, and a 200-peptide check against Carafe's generic
+predictions gives z1 b/y cosines of 1.000 (AlphaPeptDeep via Koina -- the same model as Carafe's
+installed generic one), 0.973 (Altimeter), 0.939 (UniSpec), 0.802 (ms2pip) with the mirrored
+orientation at 0.19-0.43, so every model's ladder lands the right way round.
+
+Runs (7-30 aa indices; HeLa: ITMS2 x5 + OTMS2 x5, no window; TMT: A2/A4, window 400-1600; all
+intensity files bind 100% of the index variants): `ms2pip_HCD2021` (gradient-boosted trees, b/y
+**z1 only**, no CE input, HeLa), `AlphaPeptDeep_ms2_generic` (LUMOS / NCE 27 = ai_pred.py's
+defaults, HeLa -- the pipeline control), `ms2pip_CID_TMT` (z1 only, TMT). UniSpec (LUMOS/30) and
+`Altimeter_2024_intensities` (NCE 30) were run on a 50,000-row slice only, to confirm the converter:
+both v2 stores read back (50,000 rows, no all-zero rows; z1 b/y nonzero in 88% / 100% of ladder slots,
+z2 in 40% / 67%); neither accepts TMT labels (UniSpec: KeyError on UNIMOD:2016; Altimeter: 6-40 aa,
+C[4]/M[35] only). Outputs `20261028_paper/{itms2,otms2}_30_{ms2pip,apd}/`, `tmt30_ms2pip/`,
+`20261116_prosit_hela/subset/`. Operational lesson: the three full runs were launched
+sequentially (one run = 8 concurrent 1000-row requests; a parallel attempt drew 502s from the
+public server), ms2pip/apd/TMT at 4-7k rows/s.
+
+**FDR convention.** From 2026-11-19 `tools/qvalue.py` uses the +1 decoy correction,
+FDR = (n_decoy + 1) / n_target (mokapot/Percolator convention; `--no-plus-one` restores the
+older n_decoy / n_target, which every count above and in the earlier phases used). The change
+moves single-score counts by < 0.1% (ITMS2 xcorr 83,941 -> 83,908; Carafe cosine 137,361 ->
+137,270) and no conclusion. The table below is the first computed with the +1; the mokapot columns
+are mokapot's own q-values and unchanged.
+
+| 7-30 index; predictor | xcorr | shrunk cosine (primary) | xcorr +mok N-1 / re-rank | shr cos +mok N-1 / re-rank |
+|---|---|---|---|---|
+| Ion-trap HeLa (5), Carafe generic | 83,908 | 137,270 (+63.6%) | 173,571 / 165,028 | 228,035 (+31.4%) / 230,311 (+39.6%) |
+| Ion-trap HeLa (5), AlphaPeptDeep (Koina) | 83,908 | 137,269 (+63.6%) | same | 227,972 (+31.3%) / 230,307 (+39.6%) |
+| Ion-trap HeLa (5), Prosit HCD | 83,908 | 133,418 (+59.0%) | same | 227,581 (+31.1%) / 229,682 (+39.2%) |
+| Ion-trap HeLa (5), ms2pip HCD2021 | 83,908 | 76,092 (-9.3%) | same | 182,568 (+5.2%) / 186,660 (+13.1%) |
+| High-res HeLa (5), Carafe generic | 105,662 | 125,332 (+18.6%) | 130,558 / 130,082 | 141,168 (+8.1%) / 139,810 (+7.5%) |
+| High-res HeLa (5), AlphaPeptDeep (Koina) | 105,662 | 125,333 (+18.6%) | same | 141,172 (+8.1%) / 139,795 (+7.5%) |
+| High-res HeLa (5), Prosit HCD | 105,662 | 124,606 (+17.9%) | same | 141,053 (+8.0%) / 139,775 (+7.5%) |
+| High-res HeLa (5), ms2pip HCD2021 | 105,662 | 111,678 (+5.7%) | same | 136,809 (+4.8%) / 135,416 (+4.1%) |
+| TMTpro (2) window, Carafe CID-TMT | 14,145 | 12,268 (-13.3%) | 17,676 / 17,409 | 18,483 (+4.6%) / 18,555 (+6.6%) |
+| TMTpro (2) window, Prosit-TMT CID | 14,145 | 9,732 (-31.2%) | same | 17,879 (+1.1%) / 17,473 (+0.4%) |
+| TMTpro (2) window, Prosit-TMT CID z1-3 | 14,145 | 9,901 (-30.0%) | same | 17,871 (+1.1%) / 17,688 (+1.6%) |
+| TMTpro (2) window, ms2pip CID_TMT | 14,145 | 4,613 (-67.4%) | same | 12,570 (-28.9%) / 13,400 (-23.0%) |
+
+Supporting numbers (old FDR form, same ranking): AlphaPeptDeep-via-Koina vs Carafe generic --
+ITMS2 137,360 vs 137,361, ranked 185,428 = 185,428, TMP 69.91 = 69.91, fit 0.937/0.532 with
+per-charge medians 0.966/0.869/0.609 identical; OTMS2 125,447 vs 125,421, fit 0.911/0.371
+identical. ms2pip HCD2021 -- fit on confident targets 0.876 (ITMS2) / 0.896 (OTMS2) with
+per-charge 0.947/0.731/0.506 and 0.939/0.814/0.637 (vs 0.966/0.869/0.609 and 0.939/0.865/0.647
+for Carafe); class counts ITMS2 2+/3+/4+ 63,801 / 13,989 / 69 (Carafe 92,669 / 45,076 / 897),
+OTMS2 76,854 / 33,545 / 1,745 (Carafe 83,038 / 41,069 / 2,869); TMP 68.32 -> 66.63 (ITMS2, the only
+predictor that lowers it); xcorr-chosen/cosine-ranked 136,821 (+63.0%) / 115,666 (+9.4%). ms2pip
+CID_TMT -- fit on shared confident PSMs 0.796 / 0.804 (2+ 0.980, 3+ 0.708), class counts A2 | A4
+2+ 2,347 | 2,404, 3+ 7 | 102, 4+ 0 | 0; TMP 65.0 -> 59.9; ranked 7,838 / 8,380 (+14.6%).
+
+Findings. (1) The pipeline control passes: AlphaPeptDeep served by Koina reproduces our local
+Carafe path to within store quantization on every number, so differences between models are the
+models. (2) A z1-only predictor is not sufficient: ms2pip's 2+ fit is the best of any model (0.98 on
+TMT, 0.95 on HeLa) and its 2+ class is competitive, but Comet scores the z2 ladder for 3+
+precursors and the cosine then has no predicted z2 peaks -- the 3+ fit falls to 0.71-0.81 and the
+class collapses (TMT 3+: 7 | 102 vs ~9,000 for xcorr; ITMS2 3+: 13,989 vs 45,076), the same
+mechanism as the z1-only Carafe control on TMT (Phase 3q). Mokapot recovers part of it on HCD (+5-13%
+vs +31-40% / +8%) and none of it on TMT CID (-23 to -29%, the only configuration mokapot cannot
+rescue). (3) The manuscript statement that survives: the score is predictor-agnostic among
+predictors that provide z1 AND z2 fragment intensities (Carafe/AlphaPeptDeep and Prosit agree on HCD
+data and reproduce the HeLa margins; on TMT-CID Carafe > Prosit, plausibly CE calibration); z1-only
+predictors lose the >= 3+ population; no tested predictor fixes the 4+ TMT-CID class. (4) UniSpec
+and Altimeter are convertible and storable as-is (their a/immonium/internal/neutral-loss ions are
+dropped by the b/y-only ladder); a full evaluation would cost ~30 / ~25 min of Koina time, and
+UniSpec's extra ion types would only matter with a ladder extension on the scorer side.
+
+**Phase 2: primary-score switch. DONE 2026-09-04 (commit `a18a2a8c`; results in Phases 3a-3m).** Original plan: Section 2.5 in full, RTS plumbing, init validation.
 T41: same fixture searched with `primary_score=0/1` changes rank order as predicted;
 T22-style 1-vs-8-thread RTS determinism with `primary_score=1`. Full-scale: PSMs at 1% FDR
 for `primary_score=1` vs 0 on both datasets, target to beat: masking-only +3.7-6.2%.
 
-**Phase 3: follow-ups gated on Phase 1/2 results.**
-- Intensity-score E-value: candidates are (i) score the same 3000 precomputed decoys with a
+**Phase 3: follow-ups gated on Phase 1/2 results.** (Phases 3a-3o above are the executed part; status of the original bullets below.)
+- Intensity-score E-value: IMPLEMENTED as Phase 3p (flat-pattern decoys, 2026-10-28), evaluation pending; (was the next item; Phase 3h's offline z_n estimate is
+  +25.7% over the E-value as a rescoring column, and Phase 3k says the calibration should
+  condition on n = ions_total and be per run/per spectrum, not a shipped table). Candidates are (i) score the same 3000 precomputed decoys with a
   flat predicted pattern (cheap, distribution mismatch), (ii) shifted-ladder self-decoys
   (score each candidate's prediction against the spectrum with randomly shifted bins),
   (iii) target-decoy empirical calibration only. Decide from Phase 2 histograms.
 - z2 channels: DONE (Phase 1b above).
-- Precursor z >= 3: new inference with `--charges 2,3` if the z2-channel approximation
+- Precursor z >= 3: per-charge records (`--per-charge`) shipped in Phase 1b; new inference with `--charges 2,3` if the z2-channel approximation
   underperforms on high-charge spectra.
 - Intensity-aware FI candidate counting (weighting posting hits by predicted intensity) if
   the 100-candidate cap is shown to limit recall.
@@ -1149,7 +1550,7 @@ for `primary_score=1` vs 0 on both datasets, target to beat: masking-only +3.7-6
 2. Indexed-only scope: intensity score is unavailable for plain-FASTA searches and for
    PI_DB internal decoys; `primary_score=1` errors in those configurations rather than
    falling back. Decided.
-3. E-value remains XCorr-based through Phase 2. Decided. A cosine-score-based E-value is
+3. E-value remains XCorr-based through Phase 2. Decided (still true as of 2026-10-28; the cosine E-value is the open item). A cosine-score-based E-value is
    wanted eventually and stays a Phase 3 item to evaluate and develop, not a rejected idea.
 4. Parameter names `predicted_intensity_file` / `primary_score`. Decided. The txt
    `intensity_score` column is inserted right after `delta_cn`, and `tools/qvalue.py`

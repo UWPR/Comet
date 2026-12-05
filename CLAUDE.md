@@ -265,7 +265,8 @@ filenames still say `t25_`/`t27_`/`t28_` (predating this renumbering); only
   (xcorr_pred_g, the same on a globally rather than 10-window normalized spectrum) / 5
   (xcorr_pred_lin, linear instead of sqrt weights) / 6 (xcorr_pred_n, xcorr_pred over the
   experimentally normalized spectrum selected by `xcorr_pred_norm_mode` / `_param`) as the
-  retention/ranking score (`PrimaryScore()` in `core/Types.h`
+  retention/ranking score, or 8 (the hybrid chooser xcorr + `intensity_hybrid_weight` *
+  intensity_score_m, design doc Phase 3r) (`PrimaryScore()` in `core/Types.h`
   governs the gate, eviction, sort, rank, deltaCn and writer gates; e-value stays xcorr):
   all three modes yield the same PSM with identical xcorr/e-value/cosine columns on the
   single-candidate fixture; a missing intensity file or an index built with internal decoys
@@ -274,6 +275,28 @@ filenames still say `t25_`/`t27_`/`t28_` (predating this renumbering); only
   `MakeCorrData()`'s window construction selectable for xcorr itself (experiment knob, default
   0 = classic): mode 1 with N = 10 reproduces the classic xcorr row exactly, an explicit mode 0
   equals the baseline, modes 2/3 run, an out-of-range value warns and falls back.
+- **T43** (`t43_intensity_evalue`) -- `intensity_evalue_decoys` (design doc Phase 3p): the
+  per-spectrum e-value of `intensity_score_m` from a histogram of the real candidates topped up
+  with flat-pattern synthetic decoys. Off by default (output unchanged); on, adds an
+  `intensity_evalue` txt column right after `inten_deff` and nothing else changes; refused
+  without an intensity file, out-of-range warns and turns off. Plumbing only -- no decoy-histogram
+  oracle yet.
+- **T44** (`t44_intensity_scan_window`) -- scan-window restriction of the intensity score (design doc
+  Phase 3q): `intensity_score_min_mz` / `_max_mz` (fixed) and `intensity_score_scan_window = 1`
+  (each spectrum's acquisition range; observed extremes when the format carries none, as the
+  .ms2 fixture) drop out-of-range predicted ladder slots from dot, |o|, |p| and m; the reported
+  `intensity_score` / `intensity_score_m` equal a first-principles oracle over the fixture's
+  fragment m/z for each form, xcorr/e-value are untouched, and the default equals the
+  unrestricted oracle.
+- **Koina stand-in for the inference stage** (`tools/koina_predict.py`, design doc Phase 3s): runs a
+  Koina intensity model over the same peptide TSV Carafe reads and writes Carafe's chunk layout, so
+  `carafe.py cps`/`inten` run unchanged. Annotation-driven, so one code path serves Prosit (2019/2020
+  HCD/CID/TMT), ms2pip, AlphaPeptDeep_ms2_generic, UniSpec and Altimeter (`--nce` / `--instrument` /
+  `--fragmentation` are sent only when the model declares the input; validated against Carafe's own
+  predictions, AlphaPeptDeep via Koina reproduces the local Carafe path exactly). Needs koinapy (`~/.koina/.venv/bin/python`); `--z3` adds `b_z3`/`y_z3`, which
+  `carafe.py cps --channels 12` turns into a v3 store and `carafe.py inten` into channel codes 8-11
+  (scored for usiMaxFragCharge >= 3). Prosit-TMT needs <= 30 aa and an N-terminal label; rows with
+  non-standard residues (U) become zero records. Tested on TMTpro only; the z3 channel was a wash there.
 - **T38** (`t38_carafe_python_suites`) -- runs the six standalone pure-Python Carafe tool
   test suites in-process (`test_carafe_ms2_to_fi_mask.py`, `test_carafe_alignment.py`,
   `test_idx_to_carafe_dedup_key.py`, `test_carafe_cps.py`,
@@ -408,7 +431,10 @@ When `--diff` is used with two files, unique PSMs are listed for each scoring me
 separately, showing scan, charge, score, and modified peptide sequence.
 
 FDR formula:
-- Standard TDA: `FDR(i) = n_decoy(i) / n_target(i)`, no +1 correction, no 2x scaling
+- Standard TDA with the +1 decoy correction (mokapot/Percolator convention, since 2026-11-19):
+  `FDR(i) = (n_decoy(i) + 1) / n_target(i)`, no 2x scaling; `--no-plus-one` gives the older
+  uncorrected `n_decoy / n_target`. Every PSM count in `docs/20260903_IntensityScore_design.md`
+  up to and including Phase 3s was computed WITHOUT the +1 (slightly higher counts, same ranking).
 - `q(i) = running minimum FDR from position i to the end`
 - Decoys identified by protein column starting with `DECOY_` or `rev_` (case-insensitive)
 
