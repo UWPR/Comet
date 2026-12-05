@@ -613,8 +613,8 @@ double CometIntensityStore::Score(const Decoded& d,
       return 0.0;
 
    int iMaxZ = pQuery->_spectrumInfoInternal.usiMaxFragCharge;
-   if (iMaxZ > 2)
-      iMaxZ = 2;
+   if (iMaxZ > 3)
+      iMaxZ = 3;
    int iLenMinus1 = iLenPeptide - 1;
 
    // Observed: this candidate's b/y bins looked up in the SP-score sparse array (binned sqrt
