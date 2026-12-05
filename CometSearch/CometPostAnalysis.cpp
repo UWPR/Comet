@@ -16,6 +16,7 @@
 #include "Common.h"
 #include "ThreadPool.h"
 #include "CometPostAnalysis.h"
+#include "CometIntensityStore.h"
 #include "CometMassSpecUtils.h"
 #include "CometStatus.h"
 
@@ -32,6 +33,7 @@
 #include <mutex>    // std::once_flag, std::call_once
 #include <cassert>
 #include <algorithm>  // std::max
+#include <climits>
 
 // --- Pre-computed decoy fragment-ion bin table ---
 // Built once per process after g_staticParams is fully initialised.
@@ -180,6 +182,106 @@ static void InitPrecomputedDecoyBins()
    // (rather than silently score against) a later param change in the same process.
    s_dFingerprintInvBW  = dInvBW;
    s_dFingerprintBinOff = dBinOff;
+}
+
+
+// --- Intensity-score (cosine) e-value decoy table, Phase 3p of docs/20260903_IntensityScore_design.md ---
+// The same EXPECT_DECOY_SIZE synthetic decoy peptides as the xcorr e-value (decoyIons[]), but
+// scored with the shrunk cosine instead of xcorr: each decoy carries a FLAT predicted pattern
+// (sqrt relative intensity 1.0 on every z1 b/y ion, 0 on z2 ions -- which still count toward
+// |o| and the matched count for a 3+ spectrum, exactly as CometIntensityStore::Score() counts
+// unpredicted ladder slots). The flat pattern is the baseline; a Carafe-predicted decoy set
+// would replace fWeight per ion (and the per-decoy |p|^2) without changing the scoring loop.
+//
+// Same inverted-index trick as GenerateXcorrDecoys(): dot, |o|^2 and the matched count only
+// involve ladder slots with a NONZERO observed value, so one scan of the spectrum's nonzero
+// bins scattering to the decoys with an ion in that bin gives all three for every decoy.
+struct IntenDecoyIon
+{
+   uint16_t uiDecoy;
+   uint8_t  ucCharge;   // fragment charge 1 or 2
+   float    fWeight;    // predicted sqrt relative intensity
+};
+
+static std::once_flag s_intenDecoyOnce;
+static std::vector<int>           s_intenStart;       // CSR: bin -> s_intenData range (size iArraySizeGlobal + 1)
+static std::vector<IntenDecoyIon> s_intenData;        // entries within a bin ascend by decoy index
+static std::vector<double>        s_intenPredNorm2[3]; // [maxZ] per decoy: sum of fWeight^2 over ions with charge <= maxZ
+static double s_dIntenInvBW  = 0.0;                   // fingerprint of the params the table was built from
+static double s_dIntenBinOff = 0.0;
+static double s_dIntenMinMz  = 0.0;
+static double s_dIntenMaxMz  = 0.0;
+static bool   s_bIntenHasB = false;
+static bool   s_bIntenHasY = false;
+
+static void InitIntensityDecoys()
+{
+   const double dInvBW  = g_staticParams.dInverseBinWidth;
+   const double dBinOff = g_staticParams.dOneMinusBinOffset;
+   const int iMaxBin    = g_staticParams.iArraySizeGlobal;
+   // intensity_score_min_mz applies to the decoys exactly as to real candidates: sub-floor
+   // ions are left out of the table, hence out of dot, |o|, m and |p| alike
+   const int iMinBin = (g_staticParams.options.dIntensityScoreMinMz > 0.0)
+      ? (int)(g_staticParams.options.dIntensityScoreMinMz * dInvBW + dBinOff) : 0;
+   const int iCeilBin = (g_staticParams.options.dIntensityScoreMaxMz > 0.0)
+      ? (int)(g_staticParams.options.dIntensityScoreMaxMz * dInvBW + dBinOff) : iMaxBin;
+
+   for (int ii = 0; ii < g_staticParams.ionInformation.iNumIonSeriesUsed; ++ii)
+   {
+      if (g_staticParams.ionInformation.piSelectedIonSeries[ii] == ION_SERIES_B)
+         s_bIntenHasB = true;
+      else if (g_staticParams.ionInformation.piSelectedIonSeries[ii] == ION_SERIES_Y)
+         s_bIntenHasY = true;
+   }
+
+   // visit(bin, decoy, charge, weight) for every b/y ion of every decoy with a usable bin
+   auto forEachIon = [&](auto&& visit)
+   {
+      for (int i = 0; i < EXPECT_DECOY_SIZE; ++i)
+      {
+         for (int j = 0; j < MAX_DECOY_PEP_LEN; ++j)
+         {
+            for (int iSeries = 0; iSeries < 2; ++iSeries)
+            {
+               if ((iSeries == 0 && !s_bIntenHasB) || (iSeries == 1 && !s_bIntenHasY))
+                  continue;
+               const double dMass1 = (iSeries == 0) ? decoyIons[i].pdIonsN[j] : decoyIons[i].pdIonsC[j];
+               if (dMass1 <= 0.0)
+                  continue;
+               for (int ctCharge = 1; ctCharge <= 2; ++ctCharge)
+               {
+                  const double dMz = (dMass1 + (ctCharge - 1.0) * PROTON_MASS) / ctCharge;
+                  const int iBin = (int)(dMz * dInvBW + dBinOff);
+                  if (iBin > 0 && iBin >= iMinBin && iBin <= iCeilBin && iBin < iMaxBin)
+                     visit(iBin, i, ctCharge, ctCharge == 1 ? 1.0f : 0.0f);
+               }
+            }
+         }
+      }
+   };
+
+   std::vector<int> binCount(iMaxBin, 0);
+   forEachIon([&](int iBin, int, int, float) { binCount[iBin]++; });
+
+   s_intenStart.assign(iMaxBin + 1, 0);
+   for (int b = 0; b < iMaxBin; ++b)
+      s_intenStart[b + 1] = s_intenStart[b] + binCount[b];
+   s_intenData.resize(s_intenStart[iMaxBin]);
+
+   for (int z = 1; z <= 2; ++z)
+      s_intenPredNorm2[z].assign(EXPECT_DECOY_SIZE, 0.0);
+   std::fill(binCount.begin(), binCount.end(), 0);
+   forEachIon([&](int iBin, int iDecoy, int iCharge, float fWeight)
+   {
+      s_intenData[s_intenStart[iBin] + binCount[iBin]++] = { (uint16_t)iDecoy, (uint8_t)iCharge, fWeight };
+      for (int z = iCharge; z <= 2; ++z)
+         s_intenPredNorm2[z][iDecoy] += (double)fWeight * fWeight;
+   });
+
+   s_dIntenInvBW  = dInvBW;
+   s_dIntenBinOff = dBinOff;
+   s_dIntenMinMz  = g_staticParams.options.dIntensityScoreMinMz;
+   s_dIntenMaxMz  = g_staticParams.options.dIntensityScoreMaxMz;
 }
 
 
@@ -1328,6 +1430,186 @@ void CometPostAnalysis::LinearRegression(int* piHistogram,
 }
 
 
+// Intensity-score e-value (Phase 3p). pQuery->iIntenHistogram already holds the shrunk cosine
+// (intensity_score_m) of every real candidate scored for this spectrum (CometSearch.cpp
+// XcorrScoreI); top it up to intensity_evalue_decoys entries with the flat-pattern synthetic
+// decoys, fit the same log-linear cumulative tail as the xcorr e-value, and write
+// dIntensityExpect for each stored result.
+bool CometPostAnalysis::AddIntensityDecoys(Query* pQuery,
+                                           int iLoopMax)
+{
+   std::call_once(s_intenDecoyOnce, InitIntensityDecoys);
+
+   // same stale-table guard as GenerateXcorrDecoys(): a later param change in the same
+   // process (RTS re-init) must fail loudly rather than score against stale bins
+   bool bHasB = false;
+   bool bHasY = false;
+   for (int ii = 0; ii < g_staticParams.ionInformation.iNumIonSeriesUsed; ++ii)
+   {
+      bHasB = bHasB || g_staticParams.ionInformation.piSelectedIonSeries[ii] == ION_SERIES_B;
+      bHasY = bHasY || g_staticParams.ionInformation.piSelectedIonSeries[ii] == ION_SERIES_Y;
+   }
+   if (!(bHasB == s_bIntenHasB && bHasY == s_bIntenHasY
+      && isEqual(s_dIntenInvBW, g_staticParams.dInverseBinWidth)
+      && isEqual(s_dIntenBinOff, g_staticParams.dOneMinusBinOffset)
+      && isEqual(s_dIntenMinMz, g_staticParams.options.dIntensityScoreMinMz)
+      && isEqual(s_dIntenMaxMz, g_staticParams.options.dIntensityScoreMaxMz)))
+   {
+      string strErrorMsg = " Error - intensity e-value decoy table is stale: ion series/bin width"
+         " changed since it was first built in this process. Restart the process.\n";
+      g_cometStatus.SetStatus(CometResult_Failed, strErrorMsg);
+      logerr(strErrorMsg);
+      return false;
+   }
+
+   const int iArraySize = pQuery->_spectrumInfoInternal.iArraySize;
+   int iMaxZ = pQuery->_spectrumInfoInternal.usiMaxFragCharge;
+   if (iMaxZ > 2)
+      iMaxZ = 2;
+   if (iMaxZ < 1)
+      iMaxZ = 1;
+   const double dM0 = g_staticParams.options.dIntensityScoreM0;
+
+   thread_local static float tl_dot[EXPECT_DECOY_SIZE];
+   thread_local static float tl_obsNorm2[EXPECT_DECOY_SIZE];
+   thread_local static int   tl_matched[EXPECT_DECOY_SIZE];
+   thread_local static double tl_predNorm2[EXPECT_DECOY_SIZE];
+   memset(tl_dot, 0, iLoopMax * sizeof(float));
+   memset(tl_obsNorm2, 0, iLoopMax * sizeof(float));
+   memset(tl_matched, 0, iLoopMax * sizeof(int));
+
+   // The window the real candidates were scored with (CometIntensityStore::ScanWindowBins);
+   // the fixed knobs are already baked into the table, so only the per-spectrum part matters
+   // here: ions outside it are skipped and |p| is recounted over the in-window ions.
+   int iWinMinBin = 0;
+   int iWinMaxBin = INT_MAX;
+   CometIntensityStore::ScanWindowBins(pQuery, iWinMinBin, iWinMaxBin);
+   const bool bWindow = g_staticParams.options.iIntensityScoreScanWindow
+      && (pQuery->_spectrumInfoInternal.dScanWindowLow > 0.0 || pQuery->_spectrumInfoInternal.dScanWindowHigh > 0.0);
+   const double* pdPredNorm2 = s_intenPredNorm2[iMaxZ].data();
+   if (bWindow)
+   {
+      memset(tl_predNorm2, 0, iLoopMax * sizeof(double));
+      const int iBins = (int)s_intenStart.size() - 1;
+      const int bLo = std::max(iWinMinBin, 0);
+      const int bHi = std::min(iWinMaxBin, iBins - 1);
+      for (int b = bLo; b <= bHi; ++b)
+      {
+         const int kEnd = s_intenStart[b + 1];
+         for (int k = s_intenStart[b]; k < kEnd; ++k)
+         {
+            const IntenDecoyIon& ion = s_intenData[k];
+            if (ion.uiDecoy >= iLoopMax)
+               break;
+            if (ion.ucCharge <= iMaxZ)
+               tl_predNorm2[ion.uiDecoy] += (double)ion.fWeight * ion.fWeight;
+         }
+      }
+      pdPredNorm2 = tl_predNorm2;
+   }
+
+   const int iSpRows = iArraySize / SPARSE_MATRIX_SIZE + 1;
+   const int iBins = (int)s_intenStart.size() - 1;
+   for (int x = 0; x < iSpRows; ++x)
+   {
+      const float* row = pQuery->ppfSparseSpScoreData[x];
+      if (row == nullptr)
+         continue;
+      const int iBase = x * SPARSE_MATRIX_SIZE;
+      for (int y = 0; y < SPARSE_MATRIX_SIZE; ++y)
+      {
+         const float o = row[y];
+         if (o == 0.0f)
+            continue;
+         const int b = iBase + y;
+         if (b >= iArraySize || b >= iBins)
+            break;
+         if (b <= 0 || b < iWinMinBin)
+            continue;
+         if (b > iWinMaxBin)
+            break;
+         const int kEnd = s_intenStart[b + 1];
+         for (int k = s_intenStart[b]; k < kEnd; ++k)
+         {
+            const IntenDecoyIon& ion = s_intenData[k];
+            if (ion.uiDecoy >= iLoopMax)
+               break;
+            if (ion.ucCharge <= iMaxZ)
+            {
+               tl_dot[ion.uiDecoy] += ion.fWeight * o;
+               tl_obsNorm2[ion.uiDecoy] += o * o;
+               tl_matched[ion.uiDecoy]++;
+            }
+         }
+      }
+   }
+
+   int *piHistogram = pQuery->iIntenHistogram;
+   for (int i = 0; i < iLoopMax; ++i)
+   {
+      double dScore = 0.0;
+      const double dPredNorm2 = pdPredNorm2[i];
+      if (dPredNorm2 > 0.0 && tl_obsNorm2[i] > 0.0f && tl_dot[i] > 0.0f)
+      {
+         double dCos = tl_dot[i] / std::sqrt(dPredNorm2 * tl_obsNorm2[i]);
+         if (dCos > 1.0)
+            dCos = 1.0;
+         dScore = (dM0 > 0.0) ? dCos * tl_matched[i] / (tl_matched[i] + dM0) : dCos;
+      }
+      int k = (int)(dScore * INTEN_HISTO_SCALE + 0.5);
+      if (k >= HISTO_SIZE)
+         k = HISTO_SIZE - 1;
+      piHistogram[k] += 1;
+   }
+   pQuery->uiIntenHistogramCount += iLoopMax;
+   return true;
+}
+
+
+bool CometPostAnalysis::CalculateIntensityEValue(Query* pQuery)
+{
+   const int iNumDecoys = g_staticParams.options.iIntensityEvalueDecoys;
+   if (iNumDecoys <= 0)
+      return true;
+
+   if ((int)pQuery->uiIntenHistogramCount < iNumDecoys)
+   {
+      if (!AddIntensityDecoys(pQuery, iNumDecoys - (int)pQuery->uiIntenHistogramCount))
+         return false;
+   }
+
+   int iMaxCorr, iStartCorr, iNextCorr;
+   double dSlope, dIntercept;
+   LinearRegression(pQuery->iIntenHistogram, &dSlope, &dIntercept, &iMaxCorr, &iStartCorr, &iNextCorr);
+
+   dSlope *= INTEN_HISTO_SCALE;   // exp() below takes the score, not the bin
+   static const double kLn10 = 2.302585092994046;
+
+   int iLoopCount = pQuery->iMatchPeptideCount;
+   if (pQuery->iDecoyMatchPeptideCount > iLoopCount)
+      iLoopCount = pQuery->iDecoyMatchPeptideCount;
+   if (iLoopCount > g_staticParams.options.iNumPeptideOutputLines)
+      iLoopCount = g_staticParams.options.iNumPeptideOutputLines;
+
+   auto expect = [&](float fScore) -> double
+   {
+      if (dSlope >= 0.0)
+         return 999.0;
+      double dExpect = std::exp((dSlope * fScore + dIntercept) * kLn10);
+      return dExpect > 999.0 ? 999.0 : dExpect;
+   };
+
+   for (int i = 0; i < iLoopCount; ++i)
+   {
+      if (i < pQuery->iMatchPeptideCount)
+         pQuery->_pResults[i].dIntensityExpect = expect(pQuery->_pResults[i].fIntensityScoreM);
+      if (i < pQuery->iDecoyMatchPeptideCount)
+         pQuery->_pDecoys[i].dIntensityExpect = expect(pQuery->_pDecoys[i].fIntensityScoreM);
+   }
+   return true;
+}
+
+
 // Make synthetic decoy spectra to fill out correlation histogram.
 //
 // Inverted-index approach: instead of iterating over 3000 decoys and for each
@@ -1534,5 +1816,5 @@ bool CometPostAnalysis::CalculateEValue(Query* pQuery,
          break;
    }
 
-   return true;
+   return CalculateIntensityEValue(pQuery);
 }

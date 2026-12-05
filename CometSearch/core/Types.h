@@ -65,6 +65,8 @@ struct Results
    float  fInDeff;                            // effective dimension of the scored predicted vector, (sum q)^2 / sum q^2
                                               // over the charge-allowed sqrt-intensity peaks -- calibration covariate,
                                               // not a score (Phase 3j design); 0.0 without a record
+   double dIntensityExpect;                   // e-value of fIntensityScoreM from the per-spectrum cosine histogram
+                                              // (CometPostAnalysis::CalculateIntensityEValue, intensity_evalue_decoys > 0); 999 when off
    float  fDeltaCn;
    float  fLastDeltaCn;
    float  fAScorePro;                         // AScorePro score
@@ -254,6 +256,7 @@ inline void ResetOneResult(Results& r)
    r.fXcorrPredN = 0.0;
    r.fIntensityScoreM = 0.0;
    r.fInDeff = 0.0;
+   r.dIntensityExpect = 999;
    r.fAScorePro = 0.0;
    r.usiLenPeptide = 0;
    r.usiRankSp = 0;
@@ -1070,6 +1073,8 @@ struct Query
 {
    int   iXcorrHistogram[HISTO_SIZE];
    unsigned int   uiHistogramCount;   // # of entries in histogram
+   int   iIntenHistogram[HISTO_SIZE]; // intensity_score_m histogram (bin = score * INTEN_HISTO_SCALE) behind intensity_evalue
+   unsigned int   uiIntenHistogramCount;
    float fPar[4];           // parameters of LMA regression
 
    int iMatchPeptideCount;        // # of peptides that get stored (i.e. are greater than lowest score)
@@ -1156,6 +1161,8 @@ struct Query
    Query()
    {
       memset(iXcorrHistogram, 0, sizeof(iXcorrHistogram));
+      memset(iIntenHistogram, 0, sizeof(iIntenHistogram));
+      uiIntenHistogramCount = 0;
 
       iMatchPeptideCount = 0;
       iDecoyMatchPeptideCount = 0;

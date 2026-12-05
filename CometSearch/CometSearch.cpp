@@ -8665,6 +8665,18 @@ void CometSearch::XcorrScoreI(char* szProteinSeq,
       pQuery->uiHistogramCount += 1;
    }
 
+   // Intensity e-value histogram (Phase 3p): this candidate's shrunk cosine, same bin rule as
+   // the decoys CometPostAnalysis::AddIntensityDecoys() later tops the histogram up with.
+   // Candidates without a predicted-intensity record are not counted (they have no cosine).
+   if (bPred && g_staticParams.options.iIntensityEvalueDecoys > 0)
+   {
+      int iIntenBin = (int)(dIntensityScoreM * INTEN_HISTO_SCALE + 0.5);
+      if (iIntenBin >= HISTO_SIZE)
+         iIntenBin = HISTO_SIZE - 1;
+      pQuery->iIntenHistogram[iIntenBin] += 1;
+      pQuery->uiIntenHistogramCount += 1;
+   }
+
    // FI_DB: gate on matched fragment ion count (pre-screened candidates)
    // PI_DB: gate on xcorr and minimum xcorr threshold (all mass-matched candidates scored)
    if (g_staticParams.iDbType == DbType::FI_DB)

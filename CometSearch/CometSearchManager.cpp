@@ -2427,6 +2427,18 @@ bool CometSearchManager::DoSearch()
       }
    }
 
+   // The intensity e-value histograms the shrunk cosine of indexed candidates, which only
+   // exists with a predicted-intensity file.
+   if (g_staticParams.options.iIntensityEvalueDecoys > 0
+      && (g_staticParams.options.sPredictedIntensityFile.empty()
+         || (g_staticParams.iDbType != DbType::FI_DB && g_staticParams.iDbType != DbType::PI_DB)))
+   {
+      string strErr = " Error - intensity_evalue_decoys > 0 requires predicted_intensity_file and an indexed (FI_DB or PI_DB) search.\n";
+      g_cometStatus.SetStatus(CometResult_Failed, strErr);
+      logerr(strErr);
+      return false;
+   }
+
    // Select strategy and create writers, then run the pipeline.
    std::unique_ptr<ISearchStrategy> pStrategy;
    if (g_staticParams.iDbType == DbType::FI_DB)

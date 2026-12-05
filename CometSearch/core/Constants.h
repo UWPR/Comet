@@ -63,6 +63,7 @@
 #define SIZE_NATIVEID               256      // max length of nativeID string
 #define NUM_SP_IONS                 1000     // num ions for preliminary scoring
 #define NUM_ION_SERIES              7        // a,b,c,x,y,z,z1
+#define INTEN_HISTO_SCALE           100.0    // intensity_score_m e-value histogram: bin = score * this (score <= 1 so bin <= 100 < HISTO_SIZE)
 #define EXPECT_DECOY_SIZE           3000     // number of decoy entries in CometDecoys.h
 
 #define WIDTH_REFERENCE             256      // length of the protein accession field to store

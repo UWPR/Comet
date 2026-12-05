@@ -94,6 +94,8 @@ void CometWriteTxt::PrintTxtHeader(FILE *fpout)
    fprintf(fpout, "\tdelta_cn");
    if (CometIntensityStore::IsEnabled())
       fprintf(fpout, "\tintensity_score\tintensity_score_bg\txcorr_pred\txcorr_pred_g\txcorr_pred_lin\txcorr_pred_n\tintensity_score_m\tinten_deff");
+   if (CometIntensityStore::IsEnabled() && g_staticParams.options.iIntensityEvalueDecoys > 0)
+      fprintf(fpout, "\tintensity_evalue");
    fprintf(fpout, "\tsp_score");
    fprintf(fpout, "\tions_matched");
    fprintf(fpout, "\tions_total");
@@ -307,6 +309,8 @@ void CometWriteTxt::PrintResults(int iWhichQuery,
          fprintf(fpout, "%0.4f\t", pOutput[iWhichResult].fDeltaCn);
          if (CometIntensityStore::IsEnabled())
             fprintf(fpout, "%0.4f\t%0.4f\t%0.4f\t%0.4f\t%0.4f\t%0.4f\t%0.4f\t%0.1f\t", pOutput[iWhichResult].fIntensityScore, pOutput[iWhichResult].fIntensityScoreBg, pOutput[iWhichResult].fXcorrPred, pOutput[iWhichResult].fXcorrPredG, pOutput[iWhichResult].fXcorrPredLin, pOutput[iWhichResult].fXcorrPredN, pOutput[iWhichResult].fIntensityScoreM, pOutput[iWhichResult].fInDeff);
+         if (CometIntensityStore::IsEnabled() && g_staticParams.options.iIntensityEvalueDecoys > 0)
+            fprintf(fpout, "%0.2E\t", pOutput[iWhichResult].dIntensityExpect);
          fprintf(fpout, "%0.1f\t", pOutput[iWhichResult].fScoreSp);
          fprintf(fpout, "%d\t", pOutput[iWhichResult].usiMatchedIons);
          fprintf(fpout, "%d\t", pOutput[iWhichResult].usiTotalIons);

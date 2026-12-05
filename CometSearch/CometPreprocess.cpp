@@ -2340,6 +2340,8 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
    pScoring->iMatchPeptideCount = 0;
    pScoring->iDecoyMatchPeptideCount = 0;
    memset(pScoring->iXcorrHistogram, 0, sizeof(pScoring->iXcorrHistogram));
+   memset(pScoring->iIntenHistogram, 0, sizeof(pScoring->iIntenHistogram));
+   pScoring->uiIntenHistogramCount = 0;
 
    if (bUseThreadLocalPool)
    {
@@ -3766,6 +3768,8 @@ void CometPreprocess::FusedSearchSpectrum(Spectrum spec,
             pScoring->iDecoyMatchPeptideCount = 0;
 
             memset(pScoring->iXcorrHistogram, 0, sizeof(pScoring->iXcorrHistogram));
+            memset(pScoring->iIntenHistogram, 0, sizeof(pScoring->iIntenHistogram));
+            pScoring->uiIntenHistogramCount = 0;
 
             // ResetOneResult() deliberately never touches pWhichDecoyProtein (see its
             // comment in core/Types.h) -- clear it here regardless of whether _pResults

@@ -71,6 +71,9 @@ private:
    static bool SortFnMod(const Results& a,
                          const Results& b);
    static bool GenerateXcorrDecoys(Query* pQuery);
+   static bool AddIntensityDecoys(Query* pQuery,
+                                  int iLoopMax);
+   static bool CalculateIntensityEValue(Query* pQuery);
    static void LinearRegression(int* pHistogram,
                                 double* dSlope,
                                 double* dIntercept,
