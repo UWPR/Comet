@@ -288,6 +288,14 @@ filenames still say `t25_`/`t27_`/`t28_` (predating this renumbering); only
   `intensity_score` / `intensity_score_m` equal a first-principles oracle over the fixture's
   fragment m/z for each form, xcorr/e-value are untouched, and the default equals the
   unrestricted oracle.
+- **T45** (`t45_remove_precursor_tmt`) -- `remove_precursor_peak = 4` (TMT CID precursor-related
+  removal; replaces the undocumented 2017 water/methanesulfenic-acid mode; the precursor window is +-tolerance
+  in m/z, the loss/TMTc/tag windows apply the tolerance to the neutral-loss mass, i.e. +-tol/z): spikes at the precursor,
+  its NH3/H2O/2x/CH3SOH losses (charge z) and inside the TMTc 150-165 Da window (charge z-1) change
+  xcorr under mode 0 and are removed under mode 4 (xcorr equals the clean spectrum's exactly), while
+  control peaks outside the windows (precursor -10 Da, loss 140 at z-1, a TMTc-like loss at the wrong
+  charge) survive mode 4; the clean fixture scores identically under modes 0 and 4. The whole-tag-loss
+  windows (from `add_Nterm_peptide`) are not covered by the fixture (no static N-term mod).
 - **Koina stand-in for the inference stage** (`tools/koina_predict.py`, design doc Phase 3s): runs a
   Koina intensity model over the same peptide TSV Carafe reads and writes Carafe's chunk layout, so
   `carafe.py cps`/`inten` run unchanged. Annotation-driven, so one code path serves Prosit (2019/2020

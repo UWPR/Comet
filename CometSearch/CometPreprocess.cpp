@@ -25,6 +25,73 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+
+// remove_precursor_peak = 4: TMT (CID) precursor-related peaks, built once per spectrum. The
+// precursor itself (+/- remove_precursor_tolerance m/z, as mode 1); its NH3 / H2O / 2x / CH3SOH
+// neutral losses at charge z; the TMTc complement cluster -- reporter + CO leaving as a cation, so
+// the complement sits 150-165 Da below the precursor at charge z-1, a range that covers every TMT
+// 10/11-plex and TMTpro channel -- and whole-tag loss (the static N-terminal modification mass,
+// when one is set) at charge z and z-1. The loss windows apply remove_precursor_tolerance to the
+// neutral-loss mass (+/- tol/z in m/z): applying it in m/z made each window z times wider in mass,
+// overlapping the fragment ladder below the precursor, and cost ~1% of the gain. On TMTpro ion-trap
+// CID data the removal is worth ~4% more xcorr PSMs at 1% FDR, close to the ~4.5% an equivalent
+// offline peak filter gives (docs/20260903_IntensityScore_design.md, Phase 3s addendum 3). Replaces
+// the 2017 undocumented mode 4 (water / 2x water / methanesulfenic acid losses only). dMH is the
+// precursor MH+ (Query::_pepMassInfo.dExpPepMass), as in the other modes.
+struct PrecursorRemovalMode4
+{
+   int iNum;
+   double dLo[16];
+   double dHi[16];
+
+   PrecursorRemovalMode4() : iNum(0) {}
+
+   void Add(double dCenter, double dHalfWidth)
+   {
+      if (iNum < 16)
+      {
+         dLo[iNum] = dCenter - dHalfWidth;
+         dHi[iNum] = dCenter + dHalfWidth;
+         ++iNum;
+      }
+   }
+
+   void Init(double dMH, int iCharge, double dTol)
+   {
+      static const double pdLoss[] = { 17.026549, 18.010565, 34.053098, 35.037114, 36.021129, 63.997737 };  // NH3, H2O, 2xNH3, NH3+H2O, 2xH2O, CH3SOH
+      iNum = 0;
+      if (iCharge < 1)
+         return;
+      // The precursor itself is removed +-dTol m/z (as mode 1).  Every loss window is a
+      // neutral-loss window: dTol is applied to the loss mass, i.e. +-dTol/z in m/z, so the
+      // windows do not widen (and overlap the fragment ladder) with precursor charge.
+      Add((dMH + (iCharge - 1.0) * PROTON_MASS) / iCharge, dTol);
+      for (size_t i = 0; i < sizeof(pdLoss) / sizeof(pdLoss[0]); ++i)
+         Add((dMH - pdLoss[i] + (iCharge - 1.0) * PROTON_MASS) / iCharge, dTol / iCharge);
+      double dTag = g_staticParams.staticModifications.dAddNterminusPeptide;
+      if (dTag > 0.0)
+         Add((dMH - dTag + (iCharge - 1.0) * PROTON_MASS) / iCharge, dTol / iCharge);
+      if (iCharge > 1)
+      {
+         int z = iCharge - 1;
+         double dLoMz = (dMH - 165.0 + (z - 1.0) * PROTON_MASS) / z;
+         double dHiMz = (dMH - 150.0 + (z - 1.0) * PROTON_MASS) / z;
+         Add(0.5 * (dLoMz + dHiMz), 0.5 * (dHiMz - dLoMz));
+         if (dTag > 0.0)
+            Add((dMH - dTag + (z - 1.0) * PROTON_MASS) / z, dTol / z);
+      }
+   }
+
+   bool Remove(double dMz) const
+   {
+      for (int i = 0; i < iNum; ++i)
+      {
+         if (dMz >= dLo[i] && dMz <= dHi[i])
+            return true;
+      }
+      return false;
+   }
+};
 #include <queue>
 #include <atomic>
 #include <thread>
@@ -1901,6 +1968,11 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
    pPre.iHighestIon = 0;
    pPre.dHighestIntensity = 0;
 
+   // remove_precursor_peak = 4 windows, needed before the fragment-index peak selection below
+   PrecursorRemovalMode4 prm4Early;
+   if (g_staticParams.options.iRemovePrecursor == 4)
+      prm4Early.Init(pScoring->_pepMassInfo.dExpPepMass, pScoring->_spectrumInfoInternal.usiChargeState, g_staticParams.options.dRemovePrecursorTol);
+
    // --- Inline LoadIons logic for raw arrays instead of Spectrum object ---
 
    // Compute base-peak intensity so we can apply both absolute and percentage cutoffs.
@@ -1963,14 +2035,19 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
       if (viIntensityOrder.size() < iCap)
          iCap = viIntensityOrder.size();
 
+      // remove_precursor_peak = 4: the removed peaks must not seed fragment-index candidates either
+      // (same rule as LoadIons()); take the iCap most intense peaks that survive the removal
       pScoring->vfRawFragmentPeakMass.reserve(iCap);
-      for (size_t k = 0; k < iCap; ++k)
-         pScoring->vfRawFragmentPeakMass.push_back((float)pdMass[viIntensityOrder[k]]);
+      for (size_t k = 0; k < viIntensityOrder.size() && pScoring->vfRawFragmentPeakMass.size() < iCap; ++k)
+      {
+         if (prm4Early.iNum == 0 || !prm4Early.Remove(pdMass[viIntensityOrder[k]]))
+            pScoring->vfRawFragmentPeakMass.push_back((float)pdMass[viIntensityOrder[k]]);
+      }
    }
 
    // Pre-compute per-spectrum constant values used inside the peak loop.
-   // For iRemovePrecursor modes 1/3/4 these m/z values are identical for every
-   // peak, so computing them once avoids repeated floating-point divisions.
+   // For iRemovePrecursor modes 1/3/4 these m/z values (mode 4: windows) are identical for
+   // every peak, so computing them once avoids repeated floating-point divisions.
    const double dExpPepMass  = pScoring->_pepMassInfo.dExpPepMass;
    const int    iCharge      = pScoring->_spectrumInfoInternal.usiChargeState;
    const double dRemTol      = g_staticParams.options.dRemovePrecursorTol;
@@ -1979,7 +2056,7 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
 
    double dPrecMZ_mode1 = 0.0;
    double dMZ1_mode3 = 0.0, dMZ2_mode3 = 0.0;
-   double dMZ1_mode4 = 0.0, dMZ2_mode4 = 0.0, dMZ3_mode4 = 0.0;
+   const PrecursorRemovalMode4& prm4 = prm4Early;
 
    if (iRemovePrec == 1)
    {
@@ -1990,12 +2067,7 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
       dMZ1_mode3 = (dExpPepMass - 79.9799  + (iCharge - 1.0) * PROTON_MASS) / (double)iCharge;
       dMZ2_mode3 = (dExpPepMass - 97.9952  + (iCharge - 1.0) * PROTON_MASS) / (double)iCharge;
    }
-   else if (iRemovePrec == 4)
-   {
-      dMZ1_mode4 = (dExpPepMass - 18.010565 + (iCharge - 1.0) * PROTON_MASS) / (double)iCharge;
-      dMZ2_mode4 = (dExpPepMass - 36.021129 + (iCharge - 1.0) * PROTON_MASS) / (double)iCharge;
-      dMZ3_mode4 = (dExpPepMass - 63.997737 + (iCharge - 1.0) * PROTON_MASS) / (double)iCharge;
-   }
+   // (mode 4: prm4Early, built above before the fragment-index peak selection)
 
    for (int i = iNumPeaks - 1; i >= 0; --i)
    {
@@ -2059,11 +2131,9 @@ Query* CometPreprocess::PreprocessSingleSpectrumCore(int iPrecursorCharge,
                         pPre.dHighestIntensity = dSqrtInten;
                   }
                }
-               else if (iRemovePrec == 4)
+               else if (iRemovePrec == 4)  // TMT (CID) precursor-related peaks, see PrecursorRemovalMode4
                {
-                  if (fabs(dIon - dMZ1_mode4) > dRemTol
-                        && fabs(dIon - dMZ2_mode4) > dRemTol
-                        && fabs(dIon - dMZ3_mode4) > dRemTol)
+                  if (!prm4.Remove(dIon))
                   {
                      pdTmpRawData[iBinIon] = dSqrtInten;
                      if (dSqrtInten > pPre.dHighestIntensity)
@@ -2982,6 +3052,10 @@ bool CometPreprocess::LoadIons(struct Query *pScoring,
    pPre->dLowestMz = 0.0;
    pPre->dHighestMz = 0.0;
 
+   PrecursorRemovalMode4 prm4;
+   if (g_staticParams.options.iRemovePrecursor == 4)
+      prm4.Init(pScoring->_pepMassInfo.dExpPepMass, pScoring->_spectrumInfoInternal.usiChargeState, g_staticParams.options.dRemovePrecursorTol);
+
    // read peaks in reverse order as they're possibly sorted in ascending order by
    // intensity and vfRawFragmentPeakMass needs most intense peaks
    for (i = pSpec->size() - 1; i >= 0; --i)
@@ -2999,7 +3073,8 @@ bool CometPreprocess::LoadIons(struct Query *pScoring,
       if (dIntensity >= dIntensityCutoff && dIntensity > 0.0)
       {
          if (g_staticParams.iDbType == DbType::FI_DB && iNumFragmentPeaks < g_staticParams.options.iFragIndexNumSpectrumPeaks
-               && dIon > g_staticParams.options.dFragIndexMinMass && dIon < g_staticParams.options.dFragIndexMaxMass)
+               && dIon > g_staticParams.options.dFragIndexMinMass && dIon < g_staticParams.options.dFragIndexMaxMass
+               && !(g_staticParams.options.iRemovePrecursor == 4 && prm4.Remove(dIon)))   // a removed peak must not seed FI candidates either
          {
             // Store list of fragment masses for fragment index search
             // Intensities don't matter here. Note that peaks are sorted in
@@ -3089,23 +3164,9 @@ bool CometPreprocess::LoadIons(struct Query *pScoring,
                         pPre->dHighestIntensity = pdTmpRawData[iBinIon];
                   }
                }
-               else if (g_staticParams.options.iRemovePrecursor == 4)  //undocumented TMT
+               else if (g_staticParams.options.iRemovePrecursor == 4)  // TMT (CID) precursor-related peaks, see PrecursorRemovalMode4
                {
-                  double dMZ1 = (pScoring->_pepMassInfo.dExpPepMass - 18.010565    // water
-                        + (pScoring->_spectrumInfoInternal.usiChargeState - 1.0) * PROTON_MASS)
-                     / (double)(pScoring->_spectrumInfoInternal.usiChargeState);
-
-                  double dMZ2 = (pScoring->_pepMassInfo.dExpPepMass - 36.021129    // water x2
-                        + (pScoring->_spectrumInfoInternal.usiChargeState - 1.0) * PROTON_MASS)
-                     / (double)(pScoring->_spectrumInfoInternal.usiChargeState);
-
-                  double dMZ3 = (pScoring->_pepMassInfo.dExpPepMass - 63.997737    // methanesulfenic acid 
-                        + (pScoring->_spectrumInfoInternal.usiChargeState - 1.0) * PROTON_MASS)
-                     / (double)(pScoring->_spectrumInfoInternal.usiChargeState);
-
-                  if (fabs(dIon - dMZ1) > g_staticParams.options.dRemovePrecursorTol
-                        && fabs(dIon - dMZ2) > g_staticParams.options.dRemovePrecursorTol
-                        && fabs(dIon - dMZ3) > g_staticParams.options.dRemovePrecursorTol)
+                  if (!prm4.Remove(dIon))
                   {
                      if (dIntensity > pdTmpRawData[iBinIon])
                         pdTmpRawData[iBinIon] = dIntensity;

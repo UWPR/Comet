@@ -3708,6 +3708,69 @@ def test_t37_fragment_nl_break_boundary(comet_exe):
 
 _T38_RAN = False
 
+# ---------------------------------------------------------------------------
+# T45 -- remove_precursor_peak = 4: TMT (CID) precursor-related peak removal (design doc Phase 3s
+# addendum 3). On the T25 fixture (ACDS[+79.966331]EFGHIK, 2+, MH+ 1186.459832) spikes are added at
+# the precursor and its NH3 / H2O / 2x / CH3SOH losses (charge 2) and inside the TMTc window (150-165
+# Da below the precursor at charge 1); under mode 0 they change xcorr, under mode 4 they are removed
+# (xcorr equals the clean spectrum's), control peaks outside the windows survive, and the clean
+# fixture scores the same under modes 0 and 4. remove_precursor_tolerance = 0.5 keeps the -NH3
+# window (585.22) clear of the fixture's real ion at 586.12.
+# ---------------------------------------------------------------------------
+
+def _t45_search(comet_exe, idx, ms2, fmt, mode):
+    txt = ms2.with_suffix(".txt")
+    rc, out, hdr, rows = _t39_search(comet_exe, idx, ms2, txt, fmt, None,
+                                     extra=f"remove_precursor_peak = {mode}\nremove_precursor_tolerance = 0.5\n")
+    if rc != 0 or not rows:
+        return rc, out, None
+    return rc, out, (rows[0][hdr.index("plain_peptide")], rows[0][hdr.index("xcorr")], rows[0][hdr.index("sp_score")])
+
+
+@register("t45_remove_precursor_tmt")
+def test_t45_remove_precursor_tmt(comet_exe):
+    """T45: remove_precursor_peak = 4 removes precursor / neutral-loss / TMTc peaks and nothing else."""
+    failures = []
+    built = _t39_build_idx(comet_exe, failures)
+    if built is None:
+        return failures
+    idx, ms2, _txt, fmt = built
+    MH, Z, P = 1186.459832, 2, 1.00727646688
+    at_z = lambda loss: (MH - loss + (Z - 1) * P) / Z          # charge z
+    at_zm1 = lambda loss: (MH - loss + (Z - 2) * P) / (Z - 1)  # charge z-1
+    removed = [at_z(0.0), at_z(17.026549), at_z(18.010565), at_z(34.053098), at_z(35.037114), at_z(36.021129),
+               at_z(63.997737), at_zm1(150.46), at_zm1(157.5), at_zm1(164.46)]
+    controls = [at_z(10.0), at_zm1(140.0), at_z(157.5)]        # precursor -10, loss 140 at z-1, TMTc-like at the wrong charge
+    base = ms2.read_text().splitlines()
+    def spiked(path, peaks):
+        lines = [l for l in base if not (l and l[0].isdigit())]
+        pk = [l for l in base if l and l[0].isdigit()] + [f"{m:.6f}\t500.0" for m in peaks]
+        pk.sort(key=lambda l: float(l.split("\t")[0]))
+        path.write_text("\n".join(lines + pk) + "\n")
+    s_all = DATA_DIR / "t45_spiked.ms2"; s_ctl = DATA_DIR / "t45_controls.ms2"; s_both = DATA_DIR / "t45_both.ms2"
+    scratch = [s_all, s_ctl, s_both, s_all.with_suffix(".txt"), s_ctl.with_suffix(".txt"), s_both.with_suffix(".txt")]
+    try:
+        spiked(s_all, removed); spiked(s_ctl, controls); spiked(s_both, removed + controls)
+        res = {}
+        for name, path, mode in (("clean0", ms2, 0), ("clean4", ms2, 4), ("spiked0", s_all, 0), ("spiked4", s_all, 4),
+                                 ("ctl0", s_ctl, 0), ("both4", s_both, 4)):
+            rc, out, r = _t45_search(comet_exe, idx, path, fmt, mode)
+            check(rc == 0 and r is not None, f"{name}: search failed (rc={rc}):\n{out[-500:]}", failures)
+            res[name] = r
+        if all(res.values()):
+            check(all(r[0] == "ACDSEFGHIK" for r in res.values()), f"unexpected rank-1 peptides {res}", failures)
+            check(res["clean4"] == res["clean0"], f"clean fixture must score the same under mode 4: {res['clean4']} vs {res['clean0']}", failures)
+            check(res["spiked0"][1] != res["clean0"][1], f"the spikes must change xcorr under mode 0: {res['spiked0']} vs {res['clean0']}", failures)
+            check(res["spiked4"] == res["clean0"], f"mode 4 must remove every spike: {res['spiked4']} vs clean {res['clean0']}", failures)
+            check(res["ctl0"][1] != res["clean0"][1], f"control peaks must change xcorr: {res['ctl0']} vs {res['clean0']}", failures)
+            check(res["both4"] == res["ctl0"], f"mode 4 must keep the control peaks: {res['both4']} vs {res['ctl0']}", failures)
+    finally:
+        for p in scratch:
+            p.unlink(missing_ok=True)
+        idx.unlink(missing_ok=True)
+    return failures
+
+
 @register("t38_carafe_python_suites")
 def test_t38_carafe_python_suites(comet_exe):
     """T38: run the six standalone Carafe pure-Python test suites in-process."""
